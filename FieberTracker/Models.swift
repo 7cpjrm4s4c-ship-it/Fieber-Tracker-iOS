@@ -108,14 +108,19 @@ struct FeverEntry: Identifiable, Codable, Equatable {
 
 // MARK: - Kind
 
+/// Editierbares Kinderprofil. Die Verwaltung erfolgt über die
+/// Kinderverwaltung (ChildManagementView); es gibt keine fest hinterlegten Profile.
 struct Child: Identifiable, Codable, Equatable {
-    let id: String
-    let name: String
-    let emoji: String
+    var id: String
+    var name: String
+    var emoji: String
+    var createdAt: Date = Date()
+}
 
-    static let fixed: [Child] = [
-        Child(id: "child-leni", name: "Leni", emoji: "👧🏻"),
-        Child(id: "child-rosa", name: "Rosa", emoji: "👶🏻"),
-        Child(id: "child-ben", name: "Ben", emoji: "👦🏻")
+/// Emoji-Auswahl für die Kinderverwaltung.
+enum ChildEmoji {
+    static let options: [String] = [
+        "👶🏻", "👧🏻", "👦🏻", "🧒🏻", "👧🏼", "👦🏼",
+        "🧒🏼", "👧🏽", "👦🏽", "🧒🏽", "👧🏾", "👦🏾"
     ]
 }

@@ -23,6 +23,18 @@ struct SettingsView: View {
             }
 
             Section {
+                NavigationLink {
+                    ChildManagementView()
+                } label: {
+                    Label("Kinder verwalten", systemImage: "person.crop.circle.badge.plus")
+                }
+            } header: {
+                Text("Kinder")
+            } footer: {
+                Text("Kinder anlegen, umbenennen oder löschen. Die Anzahl der Kinder ist nicht begrenzt.")
+            }
+
+            Section {
                 Toggle("Temperaturen nach HealthKit exportieren", isOn: Binding(
                     get: { store.healthKitEnabled },
                     set: { enabled in
@@ -48,14 +60,6 @@ struct SettingsView: View {
                 Text("HealthKit")
             } footer: {
                 Text("Die App schreibt Fiebermessungen ausschließlich in HealthKit. Gesundheitsdaten werden nicht gelesen und nicht verlassen das Gerät.")
-            }
-
-            Section {
-                LabeledContent("Kinder", value: "Leni, Rosa, Ben")
-            } header: {
-                Text("Profil")
-            } footer: {
-                Text("Die Kinderprofile sind fest hinterlegt, wie in der Web-App.")
             }
 
             Section {

@@ -1,14 +1,20 @@
 import Foundation
 import SwiftUI
 
+/// Persistenzcontainer. children ist optional, damit Dateien im
+/// alten Format (nur Einträge, ohne Kinderprofile) gelesen werden können.
+private struct AppData: Codable {
+    var children: [Child]?
+    var entriesByChild: [String: [FeverEntry]]?
+}
+
 /// Zentraler Zustand der App. Alle Daten werden ausschließlich lokal
 /// als JSON im Dokumente-Ordner der App gespeichert.
 @MainActor
 final class FeverStore: ObservableObject {
 
-    let children = Child.fixed
-
-    @Published var activeChildId: String = Child.fixed[0].id
+    @Published var children: [Child] = []
+    @Published var activeChildId: String?
     @Published var entriesByChild: [String: [FeverEntry]] = [:]
     /// Standard-Wirkzeit für Zäpfchen (6 bis 8 Stunden).
     @Published var wirkDefault: Int = 8
@@ -17,6 +23,13 @@ final class FeverStore: ObservableObject {
     private let fileURL: URL
     private let prefs = UserDefaults.standard
 
+    /// IDs der vormals fest hinterlegten Kinder; für die Migration alter Datenbestände.
+    private static let legacyChildren: [String: (name: String, emoji: String)] = [
+        "child-leni": ("Leni", "👧🏻"),
+        "child-rosa": ("Rosa", "👶🏻"),
+        "child-ben": ("Ben", "👦🏻")
+    ]
+
     init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         fileURL = dir.appendingPathComponent("fieber-tracker-data.json")
@@ -24,17 +37,24 @@ final class FeverStore: ObservableObject {
         wirkDefault = (6...8).contains(prefs.integer(forKey: "wirkDefault"))
             ? prefs.integer(forKey: "wirkDefault") : 8
         healthKitEnabled = prefs.bool(forKey: "healthKitEnabled")
+
+        loadData()
+        migrateIfNeeded()
+
+        // Gespeicherte Auswahl nur übernehmen, wenn das Kind noch existiert.
         if let savedId = prefs.string(forKey: "activeChildId"),
-           Child.fixed.contains(where: { $0.id == savedId }) {
+           children.contains(where: { $0.id == savedId }) {
             activeChildId = savedId
         }
-        loadData()
+        if activeChildId == nil {
+            activeChildId = children.first?.id
+        }
     }
 
     // MARK: - Zugriff
 
-    var activeChild: Child {
-        children.first { $0.id == activeChildId } ?? children[0]
+    var activeChild: Child? {
+        children.first { $0.id == activeChildId }
     }
 
     func entries(for childId: String) -> [FeverEntry] {
@@ -42,7 +62,8 @@ final class FeverStore: ObservableObject {
     }
 
     var activeEntries: [FeverEntry] {
-        entries(for: activeChildId)
+        guard let id = activeChildId else { return [] }
+        return entries(for: id)
     }
 
     /// Neuester Eintrag mit Fiebermittel, unabhängig vom Zeitraumfilter.
@@ -58,10 +79,51 @@ final class FeverStore: ObservableObject {
         refreshNotification()
     }
 
-    // MARK: - Mutationen
+    // MARK: - Kinderverwaltung
+
+    func addChild(name: String, emoji: String) {
+        let child = Child(
+            id: "child-" + UUID().uuidString,
+            name: name,
+            emoji: emoji,
+            createdAt: Date()
+        )
+        children.append(child)
+        if activeChildId == nil {
+            activeChildId = child.id
+            prefs.set(child.id, forKey: "activeChildId")
+        }
+        persist()
+    }
+
+    func updateChild(_ child: Child) {
+        guard let idx = children.firstIndex(where: { $0.id == child.id }) else { return }
+        children[idx] = child
+        persist()
+    }
+
+    /// Löscht das Kind einschließlich seiner Einträge.
+    /// Die Aufrufschicht muss vorher eine Bestätigung einholen.
+    func deleteChild(id: String) {
+        children.removeAll { $0.id == id }
+        entriesByChild[id] = nil
+        if activeChildId == id {
+            activeChildId = children.first?.id
+            if let newId = activeChildId {
+                prefs.set(newId, forKey: "activeChildId")
+            } else {
+                prefs.removeObject(forKey: "activeChildId")
+            }
+        }
+        persist()
+        refreshNotification()
+    }
+
+    // MARK: - Mutationen der Einträge
 
     func add(_ entry: FeverEntry) {
-        entriesByChild[activeChildId, default: []].insert(entry, at: 0)
+        guard let id = activeChildId else { return }
+        entriesByChild[id, default: []].insert(entry, at: 0)
         persist()
         refreshNotification()
         if healthKitEnabled, let t = entry.temp {
@@ -70,22 +132,25 @@ final class FeverStore: ObservableObject {
     }
 
     func update(_ entry: FeverEntry) {
-        guard var list = entriesByChild[activeChildId] else { return }
+        guard let id = activeChildId else { return }
+        guard var list = entriesByChild[id] else { return }
         guard let idx = list.firstIndex(where: { $0.id == entry.id }) else { return }
         list[idx] = entry
-        entriesByChild[activeChildId] = list
+        entriesByChild[id] = list
         persist()
         refreshNotification()
     }
 
     func delete(id: UUID) {
-        entriesByChild[activeChildId] = activeEntries.filter { $0.id != id }
+        guard let childId = activeChildId else { return }
+        entriesByChild[childId] = entries(for: childId).filter { $0.id != id }
         persist()
         refreshNotification()
     }
 
     func clearActiveChild() {
-        entriesByChild[activeChildId] = []
+        guard let id = activeChildId else { return }
+        entriesByChild[id] = []
         persist()
         refreshNotification()
     }
@@ -119,13 +184,54 @@ final class FeverStore: ObservableObject {
 
     private func loadData() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
-        guard let decoded = try? JSONDecoder().decode([String: [FeverEntry]].self, from: data) else { return }
-        entriesByChild = decoded
+
+        if let decoded = try? JSONDecoder().decode(AppData.self, from: data) {
+            children = decoded.children ?? []
+            entriesByChild = decoded.entriesByChild ?? [:]
+            return
+        }
+
+        // Altes Format: nur Einträge, ohne Kinderprofile.
+        if let decoded = try? JSONDecoder().decode([String: [FeverEntry]].self, from: data) {
+            entriesByChild = decoded
+            children = []
+        }
     }
 
     private func persist() {
-        guard let data = try? JSONEncoder().encode(entriesByChild) else { return }
-        try? data.write(to: fileURL, options: [.atomic])
+        let data = AppData(children: children, entriesByChild: entriesByChild)
+        guard let encoded = try? JSONEncoder().encode(data) else { return }
+        try? encoded.write(to: fileURL, options: [.atomic])
+    }
+
+    /// Erststart und Migration alter Datenbestände.
+    /// Läuft nur, solange noch keine Kinderliste gespeichert wurde.
+    private func migrateIfNeeded() {
+        guard children.isEmpty else { return }
+
+        if !entriesByChild.isEmpty {
+            // Bekannte IDs in fester Reihenfolge materialisieren,
+            // danach unbekannte Schlüssel, damit keine Einträge verloren gehen.
+            var migrated: [Child] = []
+            let keys = entriesByChild.keys
+            let legacyOrder = ["child-leni", "child-rosa", "child-ben"]
+            for key in legacyOrder where keys.contains(key) {
+                if let info = Self.legacyChildren[key] {
+                    migrated.append(Child(id: key, name: info.name, emoji: info.emoji))
+                }
+            }
+            for key in keys.sorted() where migrated.allSatisfy({ $0.id != key }) {
+                migrated.append(Child(id: key, name: "Kind", emoji: "👶🏻"))
+            }
+            children = migrated
+            persist()
+            prefs.set(true, forKey: "didInitializeChildren")
+        } else if !prefs.bool(forKey: "didInitializeChildren") {
+            // Komplett frische Installation: ein Standardkind anlegen.
+            children = [Child(id: "child-1", name: "Kind", emoji: "👶🏻")]
+            persist()
+            prefs.set(true, forKey: "didInitializeChildren")
+        }
     }
 
     private func refreshNotification() {

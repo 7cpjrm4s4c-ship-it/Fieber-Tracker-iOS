@@ -8,22 +8,26 @@ struct ContentView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                childSelector
+                if store.activeChild != nil {
+                    childSelector
+                        .padding(.horizontal)
+                        .padding(.top, 6)
+
+                    Picker("Ansicht", selection: $tab) {
+                        Text("📝 Erfassung").tag(0)
+                        Text("📋 Verlauf").tag(1)
+                    }
+                    .pickerStyle(.segmented)
                     .padding(.horizontal)
-                    .padding(.top, 6)
+                    .padding(.bottom, 6)
 
-                Picker("Ansicht", selection: $tab) {
-                    Text("📝 Erfassung").tag(0)
-                    Text("📋 Verlauf").tag(1)
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal)
-                .padding(.bottom, 6)
-
-                if tab == 0 {
-                    ErfassungView()
+                    if tab == 0 {
+                        ErfassungView()
+                    } else {
+                        VerlaufView()
+                    }
                 } else {
-                    VerlaufView()
+                    emptyState
                 }
             }
             .navigationTitle("Fieber Tracker")
@@ -40,6 +44,33 @@ struct ContentView: View {
         }
     }
 
+    // MARK: - Leerer Zustand (kein Kind angelegt)
+
+    private var emptyState: some View {
+        VStack(spacing: 16) {
+            Spacer()
+            Text("👶")
+                .font(.system(size: 56))
+            Text("Noch kein Kind angelegt")
+                .font(.title3.bold())
+            Text("Erstellen Sie ein Kinderprofil, um Messungen und Medikamente zu erfassen.")
+                .font(.subheadline)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 40)
+            NavigationLink {
+                ChildManagementView()
+            } label: {
+                Label("Kind anlegen", systemImage: "person.crop.circle.badge.plus")
+                    .bold()
+                    .padding(.horizontal, 8)
+            }
+            .buttonStyle(.borderedProminent)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
     // MARK: - Kinderauswahl
 
     private var childSelector: some View {
@@ -51,12 +82,18 @@ struct ContentView: View {
                     Label(child.name, systemImage: child.id == store.activeChildId ? "checkmark" : "person")
                 }
             }
+            Divider()
+            NavigationLink {
+                ChildManagementView()
+            } label: {
+                Label("Kinder verwalten", systemImage: "person.crop.circle.badge.plus")
+            }
         } label: {
             HStack(spacing: 10) {
-                Text(store.activeChild.emoji)
+                Text(store.activeChild?.emoji ?? "👶")
                     .font(.system(size: 34))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(store.activeChild.name)
+                    Text(store.activeChild?.name ?? "")
                         .font(.headline)
                     Text(subtitle)
                         .font(.caption)
@@ -73,7 +110,7 @@ struct ContentView: View {
     }
 
     private var subtitle: String {
-        let entries = store.entries(for: store.activeChildId)
+        let entries = store.activeEntries
         if entries.isEmpty { return "Keine Messungen" }
         let last = entries.max { $0.timestamp < $1.timestamp }
         let tempText = last?.temp.map { String(format: "%.1f °C", $0) } ?? "—"
