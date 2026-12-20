@@ -34,7 +34,7 @@ struct ChildManagementView: View {
         .navigationTitle("Kinder")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .navigationBarTrailing) {
+            ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     showAdd = true
                 } label: {
@@ -124,7 +124,7 @@ struct ChildFormView: View {
             Form {
                 Section("Name") {
                     TextField("Name des Kindes", text: $name)
-                        .onChange(of: name) { newValue in
+                        .onChange(of: name) { _, newValue in
                             if newValue.count > 20 {
                                 name = String(newValue.prefix(20))
                             }
@@ -155,10 +155,10 @@ struct ChildFormView: View {
             .navigationTitle(child == nil ? "Kind hinzufügen" : "Kind bearbeiten")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
+                ToolbarItem(placement: .topBarLeading) {
                     Button("Abbrechen") { dismiss() }
                 }
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button("Speichern") {
                         save()
                     }

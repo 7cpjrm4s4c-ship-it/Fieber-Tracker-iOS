@@ -17,11 +17,13 @@ Native iOS-App (SwiftUI) zur Fieberdaten-Erfassung für Kinder. Ursprünglich al
 - PDF-Export des Verlaufs über die iOS-Teilen-Funktion
 - Optionaler Export der Temperaturen nach HealthKit (nur Schreiben, kein Lesen)
 - Alle Daten ausschließlich lokal auf dem Gerät; keine Server-Verbindung, keine Nutzerkonten
+- Liquid Glass: Da die App durchgängig Standard-Komponenten von SwiftUI verwendet und mit dem iOS-26-SDK gebaut wird, übernehmen Navigationsleisten, Sheets, Menüs und Steuerlemente das neue Erscheinungsbild automatisch
 
 ## Voraussetzungen
 
-- Mac mit macOS 13 oder neuer
-- Xcode 15 oder neuer
+- Mac mit aktuellem macOS (Xcode 26 erfordert die neueste macOS-Version)
+- Xcode 26 oder neuer (iOS-26-SDK)
+- Zielgerät: iPhone mit iOS 26 oder neuer (Deployment-Ziel iOS 26.0)
 - Für die dauerhafte private Nutzung: Apple Developer Program (99 USD pro Jahr). Mit kostenloser Apple-ID ist die Signatur 7 Tage gültig und muss wöchentlich über Xcode erneuert werden.
 
 ## Projekt öffnen
@@ -37,7 +39,7 @@ XcodeGen erzeugt die Projektdatei FieberTracker.xcodeproj aus der Datei project.
 
 ### Weg B: ohne XcodeGen
 
-1. In Xcode: File, New, Project, iOS, App. Produktnamen FieberTracker festlegen, Interface SwiftUI, Sprache Swift, Minimum-Deployment iOS 16.0.
+1. In Xcode: File, New, Project, iOS, App. Produktnamen FieberTracker festlegen, Interface SwiftUI, Sprache Swift, Minimum-Deployment iOS 26.0.
 2. Die automatisch erzeugten Dateien ContentView.swift und FieberTrackerApp.swift im Projektnavigator durch die Dateien aus dem Ordner FieberTracker dieses Repositorys ersetzen (Drag-and-Drop, Option "Copy items if needed").
 3. In den Target-Einstellungen unter Info die Berechtigungstexte aus project.yml übernehmen (HealthKit-Beschreibungen).
 
@@ -46,10 +48,14 @@ XcodeGen erzeugt die Projektdatei FieberTracker.xcodeproj aus der Datei project.
 1. Repository klonen, xcodegen ausführen, Projekt in Xcode öffnen.
 2. In Xcode unter Einstellungen, Accounts die eigene Apple-ID hinzufügen.
 3. Unter Signing & Capabilities das persönliche Team auswählen und die Bundle-ID auf einen individuellen Wert setzen, etwa com.eigeneid.fiebertracker.
-4. iPhone per Kabel verbinden und auf dem Gerät unter Einstellungen, Datenschutz und Sicherheit, Entwicklermodus aktivieren (iOS 16 und neuer).
+4. iPhone per Kabel verbinden und auf dem Gerät unter Einstellungen, Datenschutz und Sicherheit, Entwicklermodus aktivieren.
 5. In Xcode das iPhone als Zielgerät wählen und ausführen. Die App läuft danach auch ohne Mac, solange die Signatur gültig ist.
 
 Signatur-Varianten: Mit kostenloser Apple-ID gilt die Signatur 7 Tage (wöchentliches Neu-Aufspielen über Xcode, HealthKit möglicherweise eingeschränkt). Mit Apple Developer Program gilt sie 12 Monate; diese Variante wird für die dauerhafte Nutzung empfohlen.
+
+## Liquid-Glass-Hinweise für die Anpassung
+
+Mit dem Deployment-Ziel iOS 26 stehen die neuen APIs ohne Verfügbarkeitsprüfung zur Verfügung. Bei der visuellen Prüfung sind zwei individuell gestaltete Flächen zu beachten: die Kopfzeile zur Kinderauswahl (eigener Hintergrund) und der Wirkzeit-Banner (eigene getönte Fläche). Diese können bei Bedarf über glassEffect beziehungsweise durch Weglassen des eigenen Hintergrunds an das Systemdesign angepasst werden; die übrigen Flächen bleiben als Inhaltsflächen auf solidem Grund. Prüfung in Hell- und Dunkelmodus sowie mit Transparenz reduzieren und Kontrast erhöhen.
 
 ## App-Symbol
 
@@ -57,7 +63,7 @@ Unter FieberTracker/Assets.xcassets/AppIcon.appiconset ein 1024x1024-PNG hinterl
 
 ## Nachgelagerte Phase: App-Store-Vertrieb mit Abo-Modell
 
-Für einen späteren Vertrieb im App Store sind ergänzend umzusetzen: StoreKit-2-Service mit automatisiert erneuerndem Abo (monatlich und jährlich), iOS-16-kompatible Paywall mit Wiederherstellen-Kauf, Geschäftsregel kostenlos genau ein Kind, Abo beliebig viele Kinder, Entitlement-Prüfung ausschließlich über Transaction.currentEntitlements. Bestehende Kinder werden bei Ablauf eines Abos nicht gelöscht, sondern nur das Anlegen weiterer blockiert. Die Kinderverwaltung ist so strukturiert, dass diese Ergänzungen ohne Umbau möglich sind.
+Für einen späteren Vertrieb im App Store sind ergänzend umzusetzen: StoreKit-2-Service mit automatisiert erneuerndem Abo (monatlich und jährlich), iOS-26-kompatible Paywall (SubscriptionStoreView ist ab iOS 17 verfügbar und damit einsetzbar) mit Wiederherstellen-Kauf, Geschäftsregel kostenlos genau ein Kind, Abo beliebig viele Kinder, Entitlement-Prüfung ausschließlich über Transaction.currentEntitlements. Bestehende Kinder werden bei Ablauf eines Abos nicht gelöscht, sondern nur das Anlegen weiterer blockiert. Die Kinderverwaltung ist so strukturiert, dass diese Ergänzungen ohne Umbau möglich sind.
 
 ## Hinweis zur Medikamenten-Dosierung
 

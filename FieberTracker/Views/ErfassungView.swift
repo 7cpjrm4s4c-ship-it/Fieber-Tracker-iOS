@@ -88,7 +88,7 @@ struct ErfassungView: View {
         .onAppear {
             wirk = store.wirkDefault
         }
-        .onChange(of: medType) { _ in
+        .onChange(of: medType) { _, _ in
             dose = medType.doses.first ?? "—"
             if medType == .keine {
                 activeIngredient = "Paracetamol"
