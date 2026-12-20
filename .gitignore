@@ -1,0 +1,12 @@
+# Xcode
+.DS_Store
+xcuserdata/
+*.xcuserstate
+build/
+DerivedData/
+
+# XcodeGen: project.yml ist die Quelle, die erzeugte Projektdatei wird nicht versioniert
+FieberTracker.xcodeproj
+
+# Swift Package Manager
+.build/

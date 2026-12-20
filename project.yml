@@ -1,0 +1,32 @@
+name: FieberTracker
+options:
+  bundleIdPrefix: com.fiebertracker
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    CODE_SIGN_STYLE: Automatic
+
+targets:
+  FieberTracker:
+    type: application
+    platform: iOS
+    sources:
+      - path: FieberTracker
+    settings:
+      base:
+        TARGETED_DEVICE_FAMILY: "1"
+        INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+    info:
+      path: FieberTracker/Info.plist
+      properties:
+        CFBundleDisplayName: Fieber Tracker
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        NSHealthShareUsageDescription: "Der Zugriff auf Gesundheitsdaten ist nicht erforderlich. Die App schreibt Fiebermessungen nur in HealthKit."
+        NSHealthUpdateUsageDescription: "Die App schreibt Fiebermessungen in HealthKit, wenn Sie den Export in den Einstellungen aktivieren."
+        ITSAppUsesNonExemptEncryption: false
