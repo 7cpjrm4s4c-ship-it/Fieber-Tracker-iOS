@@ -1,6 +1,11 @@
 import SwiftUI
 
 struct VerlaufView: View {
+    private struct SharedPDF: Identifiable {
+        let url: URL
+
+        var id: String { url.absoluteString }
+    }
 
     @EnvironmentObject private var store: FeverStore
 
@@ -26,7 +31,7 @@ struct VerlaufView: View {
 
     @State private var range: Range = .all
     @State private var editing: FeverEntry?
-    @State private var shareURL: URL?
+    @State private var sharedPDF: SharedPDF?
     @State private var confirmClear = false
 
     private var filtered: [FeverEntry] {
@@ -86,8 +91,8 @@ struct VerlaufView: View {
         .sheet(item: $editing) { entry in
             EditEntrySheet(entry: entry)
         }
-        .sheet(item: $shareURL) { url in
-            ShareSheet(items: [url])
+        .sheet(item: $sharedPDF) { pdf in
+            ShareSheet(items: [pdf.url])
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -104,7 +109,7 @@ struct VerlaufView: View {
             }
         }
         .confirmationDialog(
-            "Alle Einträge von " + store.activeChild.name + " löschen?",
+            "Alle Einträge von " + (store.activeChild?.name ?? "dem ausgewählten Kind") + " löschen?",
             isPresented: $confirmClear,
             titleVisibility: .visible
         ) {
@@ -142,18 +147,24 @@ struct VerlaufView: View {
     // MARK: - PDF
 
     private func exportPDF() {
+        guard let child = store.activeChild else { return }
         let entries = store.activeEntries
         guard !entries.isEmpty else { return }
-        let data = PDFExporter.makePDF(child: store.activeChild, entries: entries)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fieber-Verlauf-" + store.activeChild.name + ".pdf")
-        try? data.write(to: url, options: [.atomic])
-        shareURL = url
-    }
-}
 
-extension URL: Identifiable {
-    public var id: String { absoluteString }
+        let data = PDFExporter.makePDF(child: child, entries: entries)
+        let safeName = child.name
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("Fieber-Verlauf-" + safeName + ".pdf")
+
+        do {
+            try data.write(to: url, options: [.atomic])
+            sharedPDF = SharedPDF(url: url)
+        } catch {
+            sharedPDF = nil
+        }
+    }
 }
 
 // MARK: - Eintragszeile

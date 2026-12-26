@@ -49,6 +49,8 @@ final class FeverStore: ObservableObject {
         if activeChildId == nil {
             activeChildId = children.first?.id
         }
+
+        refreshNotification()
     }
 
     // MARK: - Zugriff

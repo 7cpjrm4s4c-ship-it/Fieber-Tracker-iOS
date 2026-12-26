@@ -18,25 +18,27 @@ struct TempChart: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 12)
         } else {
-            Chart(plotted) { entry in
-                if let t = entry.temp {
-                    LineMark(
-                        x: .value("Zeit", entry.timestamp),
-                        y: .value("Temperatur", t)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(Color.red.gradient)
+            Chart {
+                ForEach(plotted) { entry in
+                    if let t = entry.temp {
+                        LineMark(
+                            x: .value("Zeit", entry.timestamp),
+                            y: .value("Temperatur", t)
+                        )
+                        .interpolationMethod(.catmullRom)
+                        .foregroundStyle(Color.red.gradient)
 
-                    PointMark(
-                        x: .value("Zeit", entry.timestamp),
-                        y: .value("Temperatur", t)
-                    )
-                    .foregroundStyle(color(for: t))
+                        PointMark(
+                            x: .value("Zeit", entry.timestamp),
+                            y: .value("Temperatur", t)
+                        )
+                        .foregroundStyle(color(for: t))
+                    }
                 }
+                RuleMark(y: .value("Fieber", 38.5))
+                    .foregroundStyle(Color.red.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             }
-            RuleMark(y: .value("Fieber", 38.5))
-                .foregroundStyle(Color.red.opacity(0.6))
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
             .chartYScale(domain: yDomain)
             .chartYAxis {
                 AxisMarks(values: [36, 37, 37.5, 38, 38.5, 39, 40, 41]) { value in
