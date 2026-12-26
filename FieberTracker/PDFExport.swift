@@ -1,73 +1,222 @@
-import Foundation
+import SwiftUI
 import UIKit
 
-/// Erzeugt ein A4-PDF des Temperatur- und Medikamentenverlaufs eines Kindes.
+@MainActor
 enum PDFExporter {
+    enum ExportError: Error {
+        case empty, chart, document
+    }
 
-    static func makePDF(child: Child, entries: [FeverEntry]) -> Data {
-        let pageRect = CGRect(x: 0, y: 0, width: 595, height: 842)
-        let renderer = UIGraphicsPDFRenderer(bounds: pageRect)
+    private static let directory = FileManager.default.temporaryDirectory
+        .appendingPathComponent("FieberTracker-Reports", isDirectory: true)
 
-        let df = DateFormatter()
-        df.dateStyle = .short
-        df.timeStyle = .short
-        df.locale = Locale(identifier: "de_DE")
+    // Only at process launch, before any shares can be in progress.
+    static func removePreviousReports() {
+        try? FileManager.default.removeItem(at: directory)
+    }
 
-        let sorted = entries.sorted { $0.timestamp > $1.timestamp }
+    static func export(child: Child, entries: [FeverEntry], period: String) throws -> URL {
+        let data = try makePDF(child: child, entries: entries, period: period)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let url = directory.appendingPathComponent("Fieber-Tracker-\(UUID().uuidString).pdf")
+        try data.write(to: url, options: [.atomic, .completeFileProtection])
+        return url
+    }
 
-        return renderer.pdfData { context in
-            var y: CGFloat = 48
+    private static let page = CGRect(x: 0, y: 0, width: 210 * 72.0 / 25.4, height: 297 * 72.0 / 25.4)
+    private static let margin: CGFloat = 15 * 72 / 25.4
+    private static let width = page.width - 2 * margin
+    private static let ink = UIColor(red: 24/255, green: 51/255, blue: 78/255, alpha: 1)
+    private static let orange = UIColor(red: 229/255, green: 138/255, blue: 53/255, alpha: 1)
+    private static let pale = UIColor(red: 241/255, green: 245/255, blue: 249/255, alpha: 1)
+    private static let muted = UIColor(red: 100/255, green: 116/255, blue: 139/255, alpha: 1)
+    private static let columns: [CGFloat] = [8, 118, 206, 310]
+    private static let bodyFont = UIFont.systemFont(ofSize: 10)
 
-            func beginPage() {
-                context.beginPage()
-                y = 48
-            }
+    private static func label(_ value: String, _ x: CGFloat, _ y: CGFloat, _ size: CGFloat = 10,
+                              bold: Bool = false, color: UIColor? = nil, limit: CGFloat? = nil) {
+        var font = UIFont.systemFont(ofSize: size, weight: bold ? .semibold : .regular)
+        let length = (value as NSString).size(withAttributes: [.font: font]).width
+        if let limit, length > limit {
+            font = font.withSize(size * limit / length)
+        }
+        (value as NSString).draw(at: CGPoint(x: x, y: y), withAttributes: [.font: font, .foregroundColor: color ?? ink])
+    }
 
-            func draw(_ text: String, size: CGFloat = 11, bold: Bool = false, indent: CGFloat = 0) {
-                let font = bold
-                    ? UIFont.boldSystemFont(ofSize: size)
-                    : UIFont.systemFont(ofSize: size)
-                let attributes: [NSAttributedString.Key: Any] = [
-                    .font: font,
-                    .foregroundColor: UIColor.black
-                ]
-                (text as NSString).draw(
-                    at: CGPoint(x: 48 + indent, y: y),
-                    withAttributes: attributes
-                )
-                y += font.lineHeight + 4
-            }
+    private static func fill(_ x: CGFloat, _ y: CGFloat, _ w: CGFloat, _ h: CGFloat, _ color: UIColor) {
+        color.setFill()
+        UIRectFill(CGRect(x: x, y: y, width: w, height: h))
+    }
 
-            beginPage()
-            draw("Fieber Tracker", size: 18, bold: true)
-            draw("Verlauf von " + child.name, size: 13, bold: true)
-            draw("Exportiert am " + df.string(from: Date()), size: 9)
-            y += 10
+    // TextKit supplies actual line breaks, including composed characters and explicit newlines.
+    private static func lines(_ text: String, width: CGFloat) -> [String] {
+        let storage = NSTextStorage(string: text, attributes: [.font: bodyFont])
+        let layout = NSLayoutManager()
+        let box = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        box.lineFragmentPadding = 0
+        storage.addLayoutManager(layout)
+        layout.addTextContainer(box)
+        var result: [String] = []
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: box)) { _, _, _, range, _ in
+            let chars = layout.characterRange(forGlyphRange: range, actualGlyphRange: nil)
+            result.append((text as NSString).substring(with: chars).trimmingCharacters(in: .newlines))
+        }
+        return result
+    }
 
-            for entry in sorted {
-                if y > pageRect.height - 70 { beginPage() }
+    private enum Row {
+        case values([String])
+        case note(String)
+        case continuation(String)
+        case divider
 
-                let tempText = entry.temp.map { String(format: "%.1f °C", $0) } ?? "ohne Messung"
-                draw(df.string(from: entry.timestamp) + " · " + tempText + " · " + entry.site.rawValue, bold: true)
-
-                var medLine = "Kein Fiebermittel"
-                if entry.medType != .keine {
-                    medLine = entry.medType.rawValue + " · " + entry.dose + " · " + entry.activeIngredient
-                    if entry.medType == .zaepfchen, let h = entry.wirkDurationHours {
-                        medLine += " (Wirkzeit " + String(h) + " h)"
-                    }
-                }
-                draw(medLine, indent: 12)
-
-                if !entry.note.isEmpty {
-                    draw("Notiz: " + entry.note, indent: 12)
-                }
-                y += 6
-            }
-
-            if sorted.isEmpty {
-                draw("Keine Einträge vorhanden.")
+        var height: CGFloat {
+            switch self {
+            case .divider: return 12
+            default: return 15
             }
         }
+
+        @MainActor
+        func draw(at y: CGFloat) {
+            switch self {
+            case .values(let values):
+                for (x, value) in zip(columns, values) {
+                    label(value, x, y)
+                }
+            case .note(let text):
+                label(text, 8, y)
+            case .continuation(let text):
+                label(text, 8, y, 9, bold: true, color: muted)
+            case .divider:
+                fill(0, y + 4, width, 0.8, pale)
+            }
+        }
+    }
+
+    private static func rows(for entry: FeverEntry, date: String) -> [Row] {
+        var medication = ["—"]
+        if entry.medType != .keine {
+            medication = [entry.medType.rawValue, entry.dose, entry.activeIngredient].filter { !$0.isEmpty }
+            if entry.medType == .zaepfchen, let hours = entry.wirkDurationHours {
+                medication.append("Wirkzeit: \(hours) h")
+            }
+        }
+        let details = lines(medication.joined(separator: " · "), width: width - 318)
+        let temperature = entry.measuredTemperature.map { TempChart.number($0) + " °C" }
+        var rows: [Row] = [.values([date, temperature ?? "—", temperature == nil ? "—" : entry.site.rawValue,
+                                    details.first ?? "—"])]
+        rows += details.dropFirst().map { .values(["", "", "", $0]) }
+        if !entry.note.isEmpty {
+            rows += lines("Notiz: " + entry.note, width: width - 16).map(Row.note)
+        }
+        rows.append(.divider)
+        return rows
+    }
+
+    private static func paginate(_ entries: [FeverEntry], formatter: DateFormatter, firstTop: CGFloat) -> [[Row]] {
+        let bottom = page.height - margin * 2 - 30
+        var pages: [[Row]] = [[]]
+        var y = firstTop
+        for entry in entries {
+            let date = formatter.string(from: entry.timestamp)
+            let block = rows(for: entry, date: date)
+            let height = block.reduce(CGFloat.zero) { $0 + $1.height }
+            // Keep normal entries together. Split overlong ones only between printed lines.
+            if y + height > bottom && (height <= bottom - 66 || bottom - y < 45) {
+                pages.append([])
+                y = 66
+            }
+            for row in block {
+                if y + row.height > bottom {
+                    if case .divider = row { continue }
+                    pages.append([.continuation("\(date) · Fortsetzung")])
+                    y = 81
+                }
+                pages[pages.count - 1].append(row)
+                y += row.height
+            }
+        }
+        return pages
+    }
+
+    private static func chartImage(_ entries: [FeverEntry]) throws -> UIImage {
+        let chart = TempChart(entries: entries, height: 174)
+            .frame(width: width, height: 182)
+            .background(Color.white)
+            .environment(\.colorScheme, .light)
+            .environment(\.dynamicTypeSize, .medium)
+            .environment(\.timeZone, .current)
+        let renderer = ImageRenderer(content: chart)
+        renderer.scale = 300 / 72
+        guard let image = renderer.uiImage else { throw ExportError.chart }
+        return image
+    }
+
+    static func makePDF(child: Child, entries: [FeverEntry], period: String) throws -> Data {
+        guard !entries.isEmpty else { throw ExportError.empty }
+        let sorted = entries.sorted { $0.timestamp < $1.timestamp }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "de_DE")
+        formatter.timeZone = .current
+        formatter.dateFormat = "dd.MM.yyyy HH:mm"
+        let created = formatter.string(from: Date())
+        let interval = formatter.string(from: sorted[0].timestamp) + " – " + formatter.string(from: sorted[sorted.count - 1].timestamp)
+        let stats = FeverStore.stats(for: sorted)
+        let chart = stats.count > 0 ? try chartImage(sorted) : nil
+        let firstTop: CGFloat = chart == nil ? 282 : 440
+        let pages = paginate(sorted, formatter: formatter, firstTop: firstTop)
+        let data = UIGraphicsPDFRenderer(bounds: page).pdfData { context in
+            for (index, rows) in pages.enumerated() {
+                context.beginPage()
+                fill(0, 0, page.width, page.height, .white)
+                let cg = context.cgContext
+                cg.saveGState()
+                cg.translateBy(x: margin, y: margin)
+                if index == 0 {
+                    fill(0, 0, 4, 43, orange)
+                    label("Fieber Tracker", 14, -2, 22, bold: true)
+                    label("Gesundheits- und Temperaturverlauf", 14, 26, 12, color: muted)
+                    label(child.name, 0, 55, 16, bold: true, limit: width)
+                    label("Berichtszeitraum: \(period)  ·  \(interval)", 0, 80, limit: width)
+                    label("Erstellt am \(created) Uhr", 0, 95, color: muted)
+                    let values = [stats.min, stats.max, stats.avg].map {
+                        $0.map { TempChart.number($0) + " °C" } ?? "—"
+                    } + [String(stats.count)]
+                    let cell = (width + 6) / 4
+                    for (i, title) in ["Minimum", "Maximum", "Mittelwert", "Messungen"].enumerated() {
+                        let x = CGFloat(i) * cell
+                        fill(x, 119, cell - 6, 53, pale)
+                        label(title, x + 10, 126, color: muted)
+                        label(values[i], x + 10, 141, 16, bold: true)
+                    }
+                    label("Temperaturverlauf (°C)", 0, 186, 12, bold: true)
+                    if let chart {
+                        chart.draw(in: CGRect(x: 0, y: 205, width: width, height: 182))
+                    } else {
+                        label("Keine Temperaturmessungen im gewählten Zeitraum.", 0, 207, color: muted)
+                    }
+                } else {
+                    label("Fieber Tracker  ·  \(child.name)", 0, 0, 12, bold: true, limit: width)
+                }
+                var y: CGFloat = index == 0 ? firstTop : 66
+                label("Verlaufsübersicht", 0, y - 47, 12, bold: true)
+                fill(0, y - 27, width, 21, ink)
+                for (x, title) in zip(columns, ["Datum / Uhrzeit", "Temperatur", "Messort", "Medikament"]) {
+                    label(title, x, y - 23, 10, bold: true, color: .white)
+                }
+                for row in rows {
+                    row.draw(at: y)
+                    y += row.height
+                }
+                let footer = page.height - 2 * margin - 12
+                fill(0, footer - 8, width, 1, orange)
+                label("Erstellt mit Fieber Tracker", 0, footer, 9, color: muted)
+                label("Seite \(index + 1) / \(pages.count)", width - 90, footer, 9, color: muted)
+                cg.restoreGState()
+            }
+        }
+        guard !data.isEmpty else { throw ExportError.document }
+        return data
     }
 }

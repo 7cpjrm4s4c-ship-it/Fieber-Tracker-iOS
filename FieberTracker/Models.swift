@@ -83,6 +83,11 @@ struct FeverEntry: Identifiable, Codable, Equatable {
     /// Wirkzeit in Stunden; nur für Zäpfchen relevant, sonst nil.
     var wirkDurationHours: Int?
 
+    var measuredTemperature: Double? {
+        guard let temp, (34...42.5).contains(temp) else { return nil }
+        return temp
+    }
+
     var hasTemperature: Bool { temp != nil }
 
     var tempClass: TempClass {

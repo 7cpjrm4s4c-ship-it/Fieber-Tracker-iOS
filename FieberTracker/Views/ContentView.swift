@@ -111,9 +111,12 @@ struct ContentView: View {
 
     private var subtitle: String {
         let entries = store.activeEntries
-        if entries.isEmpty { return "Keine Messungen" }
-        let last = entries.max { $0.timestamp < $1.timestamp }
-        let tempText = last?.temp.map { String(format: "%.1f °C", $0) } ?? "—"
-        return String(entries.count) + " Messungen · Zuletzt " + tempText
+        let count = FeverStore.stats(for: entries).count
+        guard let last = entries.filter({ $0.measuredTemperature != nil })
+            .max(by: { $0.timestamp < $1.timestamp })?.measuredTemperature else {
+            return "Keine Messungen"
+        }
+        let title = count == 1 ? "1 Messung" : "\(count) Messungen"
+        return title + " · Zuletzt " + TempChart.number(last) + " °C"
     }
 }

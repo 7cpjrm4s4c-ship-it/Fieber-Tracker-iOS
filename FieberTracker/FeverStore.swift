@@ -176,10 +176,10 @@ final class FeverStore: ObservableObject {
         return entries.filter { $0.timestamp >= cutoff }
     }
 
-    func stats(for entries: [FeverEntry]) -> (count: Int, max: Double?, avg: Double?) {
-        let temps = entries.compactMap { $0.temp }
+    static func stats(for entries: [FeverEntry]) -> (count: Int, min: Double?, max: Double?, avg: Double?) {
+        let temps = entries.compactMap(\.measuredTemperature)
         let avg = temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count)
-        return (entries.count, temps.max(), avg)
+        return (temps.count, temps.min(), temps.max(), avg)
     }
 
     // MARK: - Persistenz

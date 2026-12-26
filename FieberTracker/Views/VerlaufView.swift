@@ -32,6 +32,7 @@ struct VerlaufView: View {
     @State private var range: Range = .all
     @State private var editing: FeverEntry?
     @State private var sharedPDF: SharedPDF?
+    @State private var exportFailed = false
     @State private var confirmClear = false
 
     private var filtered: [FeverEntry] {
@@ -92,7 +93,15 @@ struct VerlaufView: View {
             EditEntrySheet(entry: entry)
         }
         .sheet(item: $sharedPDF) { pdf in
-            ShareSheet(items: [pdf.url])
+            ShareSheet(url: pdf.url) { failed in
+                sharedPDF = nil
+                exportFailed = failed
+            }
+        }
+        .alert("PDF konnte nicht erstellt oder geteilt werden", isPresented: $exportFailed) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Bitte prüfe den verfügbaren Speicherplatz und versuche es erneut.")
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
@@ -101,6 +110,8 @@ struct VerlaufView: View {
                 } label: {
                     Image(systemName: "doc")
                 }
+                .accessibilityLabel("PDF für den ausgewählten Zeitraum exportieren")
+                .disabled(filtered.isEmpty || sharedPDF != nil)
                 Button {
                     confirmClear = true
                 } label: {
@@ -123,13 +134,13 @@ struct VerlaufView: View {
     // MARK: - Statistik
 
     private var statsRow: some View {
-        let s = store.stats(for: filtered)
+        let s = FeverStore.stats(for: filtered)
         return HStack {
             stat(value: String(s.count), label: "Messungen")
             Spacer()
-            stat(value: s.max.map { String(format: "%.1f", $0) } ?? "—", label: "Höchst °C")
+            stat(value: s.max.map { TempChart.number($0) } ?? "—", label: "Höchst °C")
             Spacer()
-            stat(value: s.avg.map { String(format: "%.1f", $0) } ?? "—", label: "Ø Temp °C")
+            stat(value: s.avg.map { TempChart.number($0) } ?? "—", label: "Ø Temp °C")
         }
         .frame(maxWidth: .infinity)
     }
@@ -148,21 +159,13 @@ struct VerlaufView: View {
 
     private func exportPDF() {
         guard let child = store.activeChild else { return }
-        let entries = store.activeEntries
+        let entries = filtered
         guard !entries.isEmpty else { return }
-
-        let data = PDFExporter.makePDF(child: child, entries: entries)
-        let safeName = child.name
-            .replacingOccurrences(of: "/", with: "-")
-            .replacingOccurrences(of: ":", with: "-")
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fieber-Verlauf-" + safeName + ".pdf")
-
         do {
-            try data.write(to: url, options: [.atomic])
+            let url = try PDFExporter.export(child: child, entries: entries, period: range.rawValue)
             sharedPDF = SharedPDF(url: url)
         } catch {
-            sharedPDF = nil
+            exportFailed = true
         }
     }
 }
@@ -184,7 +187,7 @@ struct EntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(entry.temp.map { String(format: "%.1f °C", $0) } ?? "—")
+                Text(entry.temp.map { TempChart.number($0) + " °C" } ?? "—")
                     .font(.title3.bold())
                 Spacer()
                 Text(Self.formatter.string(from: entry.timestamp))
