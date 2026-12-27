@@ -3,10 +3,19 @@ import SwiftUI
 struct SettingsView: View {
 
     @EnvironmentObject private var store: FeverStore
+    @AppStorage("appearance") private var appearance = Appearance.system
     @State private var healthKitStatus = ""
 
     var body: some View {
         Form {
+            Section("Darstellung") {
+                Picker("Erscheinungsbild", selection: $appearance) {
+                    Text("System").tag(Appearance.system)
+                    Text("Hell").tag(Appearance.light)
+                    Text("Dunkel").tag(Appearance.dark)
+                }
+            }
+
             Section {
                 Picker("Wirkzeit Zäpfchen (Standard)", selection: Binding(
                     get: { store.wirkDefault },
@@ -70,6 +79,7 @@ struct SettingsView: View {
                 Text("Datenschutz")
             }
         }
+        .listSectionSpacing(AppSpacing.section)
         .navigationTitle("Einstellungen")
         .navigationBarTitleDisplayMode(.inline)
     }

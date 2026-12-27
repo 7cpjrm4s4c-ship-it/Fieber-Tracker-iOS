@@ -17,8 +17,12 @@ enum PDFExporter {
 
     static func export(child: Child, entries: [FeverEntry], period: String) throws -> URL {
         let data = try makePDF(child: child, entries: entries, period: period)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let url = directory.appendingPathComponent("Fieber-Tracker-\(UUID().uuidString).pdf")
+        let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let date = DateFormatter()
+        date.locale = Locale(identifier: "en_US_POSIX")
+        date.dateFormat = "yyyy-MM-dd"
+        let url = folder.appendingPathComponent("Fieber-Tracker-\(date.string(from: Date())).pdf")
         try data.write(to: url, options: [.atomic, .completeFileProtection])
         return url
     }
@@ -103,10 +107,13 @@ enum PDFExporter {
             }
         }
         let details = lines(medication.joined(separator: " · "), width: width - 318)
-        let temperature = entry.measuredTemperature.map { TempChart.number($0) + " °C" }
-        var rows: [Row] = [.values([date, temperature ?? "—", temperature == nil ? "—" : entry.site.rawValue,
+        let temperature = entry.hasInvalidTemperature ? "Ungültig" : entry.temperatureText
+        var rows: [Row] = [.values([date, temperature, entry.temp == nil ? "—" : entry.site.rawValue,
                                     details.first ?? "—"])]
         rows += details.dropFirst().map { .values(["", "", "", $0]) }
+        if entry.hasInvalidTemperature {
+            rows += lines("Ungültiger Messwert: " + entry.temperatureText + " (nicht ausgewertet)", width: width - 16).map(Row.note)
+        }
         if !entry.note.isEmpty {
             rows += lines("Notiz: " + entry.note, width: width - 16).map(Row.note)
         }
@@ -181,7 +188,7 @@ enum PDFExporter {
                     label("Berichtszeitraum: \(period)  ·  \(interval)", 0, 80, limit: width)
                     label("Erstellt am \(created) Uhr", 0, 95, color: muted)
                     let values = [stats.min, stats.max, stats.avg].map {
-                        $0.map { TempChart.number($0) + " °C" } ?? "—"
+                        $0.map { FeverEntry.number($0) + " °C" } ?? "—"
                     } + [String(stats.count)]
                     let cell = (width + 6) / 4
                     for (i, title) in ["Minimum", "Maximum", "Mittelwert", "Messungen"].enumerated() {

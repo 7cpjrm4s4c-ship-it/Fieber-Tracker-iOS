@@ -1,8 +1,16 @@
 import SwiftUI
 
+enum AppSpacing {
+    static let tight: CGFloat = 4
+    static let small: CGFloat = 8
+    static let card: CGFloat = 12
+    static let section: CGFloat = 16
+}
+
 struct ContentView: View {
 
     @EnvironmentObject private var store: FeverStore
+    @State private var confirmation: UUID?
     @State private var tab = 0
 
     var body: some View {
@@ -11,7 +19,7 @@ struct ContentView: View {
                 if store.activeChild != nil {
                     childSelector
                         .padding(.horizontal)
-                        .padding(.top, 6)
+                        .padding(.vertical, AppSpacing.small)
 
                     Picker("Ansicht", selection: $tab) {
                         Text("📝 Erfassung").tag(0)
@@ -19,7 +27,6 @@ struct ContentView: View {
                     }
                     .pickerStyle(.segmented)
                     .padding(.horizontal)
-                    .padding(.bottom, 6)
 
                     if tab == 0 {
                         ErfassungView()
@@ -29,6 +36,24 @@ struct ContentView: View {
                 } else {
                     emptyState
                 }
+            }
+            .overlay(alignment: .bottom) {
+                if confirmation != nil {
+                    Label("Eintrag gespeichert", systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.weight(.medium))
+                        .padding(AppSpacing.card)
+                        .background(.regularMaterial, in: Capsule())
+                        .padding(.bottom, AppSpacing.section)
+                        .allowsHitTesting(false)
+                }
+            }
+            .onChange(of: store.saveConfirmation) { _, value in
+                confirmation = value
+            }
+            .task(id: confirmation) {
+                guard confirmation != nil else { return }
+                try? await Task.sleep(for: .seconds(2))
+                if !Task.isCancelled { confirmation = nil }
             }
             .navigationTitle("Fieber Tracker")
             .navigationBarTitleDisplayMode(.inline)
@@ -47,7 +72,7 @@ struct ContentView: View {
     // MARK: - Leerer Zustand (kein Kind angelegt)
 
     private var emptyState: some View {
-        VStack(spacing: 16) {
+        VStack(spacing: AppSpacing.section) {
             Spacer()
             Text("👶")
                 .font(.system(size: 56))
@@ -63,7 +88,7 @@ struct ContentView: View {
             } label: {
                 Label("Kind anlegen", systemImage: "person.crop.circle.badge.plus")
                     .bold()
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, AppSpacing.small)
             }
             .buttonStyle(.borderedProminent)
             Spacer()
@@ -89,10 +114,10 @@ struct ContentView: View {
                 Label("Kinder verwalten", systemImage: "person.crop.circle.badge.plus")
             }
         } label: {
-            HStack(spacing: 10) {
+            HStack(spacing: AppSpacing.card) {
                 Text(store.activeChild?.emoji ?? "👶")
                     .font(.system(size: 34))
-                VStack(alignment: .leading, spacing: 2) {
+                VStack(alignment: .leading, spacing: AppSpacing.tight) {
                     Text(store.activeChild?.name ?? "")
                         .font(.headline)
                     Text(subtitle)
@@ -104,7 +129,7 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            .padding(12)
+            .padding(AppSpacing.card)
             .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
         }
     }
@@ -117,6 +142,6 @@ struct ContentView: View {
             return "Keine Messungen"
         }
         let title = count == 1 ? "1 Messung" : "\(count) Messungen"
-        return title + " · Zuletzt " + TempChart.number(last) + " °C"
+        return title + " · Zuletzt " + FeverEntry.number(last) + " °C"
     }
 }

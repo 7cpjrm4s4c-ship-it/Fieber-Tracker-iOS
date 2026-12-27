@@ -25,7 +25,7 @@ struct TempChart: View {
                             .interpolationMethod(.linear)
                             .foregroundStyle(Color.red.gradient)
                         PointMark(x: .value("Zeit", entry.timestamp), y: .value("Temperatur", t))
-                            .foregroundStyle(color(for: entry.tempClass))
+                            .foregroundStyle(entry.tempClass.color)
                     }
                 }
                 RuleMark(y: .value("Fieber", 38.5))
@@ -39,7 +39,7 @@ struct TempChart: View {
                     AxisGridLine()
                     AxisValueLabel {
                         if let t = value.as(Double.self) {
-                            Text(verbatim: Self.number(t))
+                            Text(verbatim: FeverEntry.number(t))
                         }
                     }
                 }
@@ -65,22 +65,21 @@ struct TempChart: View {
             }
             .environment(\.locale, Locale(identifier: "de_DE"))
             .frame(height: height)
-            .padding(.vertical, 4)
+            .padding(.vertical, AppSpacing.tight)
         } else {
             Text("Keine Temperaturmessungen im gewählten Zeitraum.")
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
+                .padding(.vertical, AppSpacing.card)
         }
     }
 
-    static func number(_ value: Double) -> String {
-        value.formatted(.number.locale(Locale(identifier: "de_DE")).precision(.fractionLength(1)))
-    }
+}
 
-    private func color(for level: TempClass) -> Color {
-        switch level {
+extension TempClass {
+    var color: Color {
+        switch self {
         case .normal: return .green
         case .elevated: return .orange
         case .fever: return .red

@@ -68,13 +68,6 @@ final class FeverStore: ObservableObject {
         return entries(for: id)
     }
 
-    /// Neuester Eintrag mit Fiebermittel, unabhängig vom Zeitraumfilter.
-    var latestMedEntry: FeverEntry? {
-        activeEntries
-            .filter { $0.medType != .keine }
-            .max { $0.timestamp < $1.timestamp }
-    }
-
     func select(_ id: String) {
         activeChildId = id
         prefs.set(id, forKey: "activeChildId")
@@ -123,24 +116,28 @@ final class FeverStore: ObservableObject {
 
     // MARK: - Mutationen der Einträge
 
-    func add(_ entry: FeverEntry) {
-        guard let id = activeChildId else { return }
-        entriesByChild[id, default: []].insert(entry, at: 0)
-        persist()
+    @Published private(set) var saveConfirmation: UUID?
+
+    func save(_ entry: FeverEntry, editing: Bool) throws {
+        guard let id = activeChildId else { throw CocoaError(.fileNoSuchFile) }
+        var updated = entriesByChild
+        if editing {
+            guard let index = updated[id]?.firstIndex(where: { $0.id == entry.id }) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            updated[id]?[index] = entry
+        } else {
+            updated[id, default: []].insert(entry, at: 0)
+        }
+
+        // Publish the change and trigger side effects only after the atomic write succeeds.
+        try write(updated)
+        entriesByChild = updated
+        saveConfirmation = UUID()
         refreshNotification()
-        if healthKitEnabled, let t = entry.temp {
+        if !editing, healthKitEnabled, let t = entry.temp {
             HealthKitService.shared.saveTemperature(t, at: entry.timestamp)
         }
-    }
-
-    func update(_ entry: FeverEntry) {
-        guard let id = activeChildId else { return }
-        guard var list = entriesByChild[id] else { return }
-        guard let idx = list.firstIndex(where: { $0.id == entry.id }) else { return }
-        list[idx] = entry
-        entriesByChild[id] = list
-        persist()
-        refreshNotification()
     }
 
     func delete(id: UUID) {
@@ -169,11 +166,11 @@ final class FeverStore: ObservableObject {
 
     // MARK: - Statistik
 
-    func filteredEntries(hours: Int?) -> [FeverEntry] {
+    func filteredEntries(hours: Int?, now: Date = .now) -> [FeverEntry] {
         let entries = activeEntries
         guard let hours else { return entries }
-        let cutoff = Date().addingTimeInterval(-Double(hours) * 3600)
-        return entries.filter { $0.timestamp >= cutoff }
+        let cutoff = now.addingTimeInterval(-Double(hours) * 3600)
+        return entries.filter { $0.timestamp >= cutoff && $0.timestamp <= now }
     }
 
     static func stats(for entries: [FeverEntry]) -> (count: Int, min: Double?, max: Double?, avg: Double?) {
@@ -201,9 +198,13 @@ final class FeverStore: ObservableObject {
     }
 
     private func persist() {
-        let data = AppData(children: children, entriesByChild: entriesByChild)
-        guard let encoded = try? JSONEncoder().encode(data) else { return }
-        try? encoded.write(to: fileURL, options: [.atomic])
+        try? write(entriesByChild)
+    }
+
+    private func write(_ entries: [String: [FeverEntry]]) throws {
+        let data = AppData(children: children, entriesByChild: entries)
+        let encoded = try JSONEncoder().encode(data)
+        try encoded.write(to: fileURL, options: [.atomic])
     }
 
     /// Erststart und Migration alter Datenbestände.

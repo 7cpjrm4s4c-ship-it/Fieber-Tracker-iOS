@@ -1,171 +1,183 @@
 import SwiftUI
 
 struct ErfassungView: View {
-
     @EnvironmentObject private var store: FeverStore
-
-    @State private var tempText = ""
-    @State private var timestamp = Date()
-    @State private var site: MeasurementSite = .rektal
-    @State private var medType: MedType = .keine
-    @State private var dose = "60 mg"
-    @State private var activeIngredient = "Paracetamol"
-    @State private var note = ""
-    @State private var wirk = 8
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Field?
+    @State private var entry: FeverEntry
+    @State private var tempText: String
+    @State private var wirk: Int
     @State private var errorText: String?
+    private let editing: Bool
+
+    private enum Field { case temperature, note }
+
+    init(entry: FeverEntry? = nil) {
+        editing = entry != nil
+        _entry = State(initialValue: entry ?? FeverEntry(
+            temp: nil, timestamp: Date(), site: .rektal, medType: .keine,
+            dose: "—", activeIngredient: "Paracetamol", note: ""
+        ))
+        _tempText = State(initialValue: entry?.temp.map {
+            String($0).replacingOccurrences(of: ".", with: ",")
+        } ?? "")
+        _wirk = State(initialValue: entry?.wirkDurationHours ?? 8)
+    }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .task(id: focus) {
+                    guard focus == .note else { return }
+                    // Wait for the keyboard to resize the form before scrolling its final section.
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    withAnimation { proxy.scrollTo(Field.note, anchor: .top) }
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
             Section("Messung") {
                 HStack {
                     TextField("36,0", text: $tempText)
                         .keyboardType(.decimalPad)
                         .font(.title2)
+                        .focused($focus, equals: .temperature)
                     Text("°C")
                         .foregroundColor(.secondary)
                     Spacer()
-                    tempBadge
+                    if let t = try? FeverEntry.validatedTemperature(tempText, medication: entry.medType) {
+                        let level = TempClass(temperature: t)
+                        Text(level.label)
+                            .font(.caption)
+                            .padding(.horizontal, AppSpacing.small)
+                            .padding(.vertical, AppSpacing.tight)
+                            .background(level.color.opacity(0.2), in: Capsule())
+                    }
                 }
-                DatePicker("Uhrzeit / Datum", selection: $timestamp)
-                Picker("Messort", selection: $site) {
+                DatePicker("Uhrzeit / Datum", selection: $entry.timestamp)
+                Picker("Messort", selection: $entry.site) {
                     ForEach(MeasurementSite.allCases) { s in
                         Text(s.rawValue).tag(s)
                     }
                 }
             }
+            .simultaneousGesture(TapGesture().onEnded {
+                if focus == .note { focus = nil }
+            })
 
             Section("Fiebermittel") {
-                Picker("Mittel", selection: $medType) {
+                Picker("Mittel", selection: $entry.medType) {
                     ForEach(MedType.allCases) { m in
                         Text(m.rawValue).tag(m)
                     }
                 }
-                if medType != .keine {
-                    Picker("Menge", selection: $dose) {
-                        ForEach(medType.doses, id: \.self) { d in
+                if entry.medType != .keine {
+                    Picker("Menge", selection: $entry.dose) {
+                        ForEach(entry.medType.doses, id: \.self) { d in
                             Text(d).tag(d)
                         }
                     }
-                    Picker("Wirkstoff", selection: $activeIngredient) {
+                    Picker("Wirkstoff", selection: $entry.activeIngredient) {
                         Text("Paracetamol").tag("Paracetamol")
                         Text("Ibuprofen").tag("Ibuprofen")
                     }
-                    if medType == .zaepfchen {
+                    if entry.medType == .zaepfchen {
                         Picker("Wirkzeit Zäpfchen", selection: $wirk) {
                             Text("6 Stunden").tag(6)
                             Text("7 Stunden").tag(7)
                             Text("8 Stunden").tag(8)
                         }
                     }
-                    Text(medType.hint)
+                    Text(entry.medType.hint)
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
             }
+            .simultaneousGesture(TapGesture().onEnded { focus = nil })
 
             Section("Notiz (optional)") {
-                TextEditor(text: $note)
+                TextEditor(text: $entry.note)
                     .frame(minHeight: 70)
+                    .focused($focus, equals: .note)
+                    .id(Field.note)
             }
 
-            Section {
-                Button {
-                    save()
-                } label: {
-                    Label("Eintrag speichern", systemImage: "plus.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-
-            if let errorText {
+            if !editing {
                 Section {
-                    Text(errorText)
-                        .foregroundColor(.red)
-                        .font(.footnote)
+                    Button(action: save) {
+                        Label("Eintrag speichern", systemImage: "plus.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
                 }
+            }
+        }
+        .listSectionSpacing(AppSpacing.section)
+        // Leave room for the floating keyboard toolbar below the last action.
+        .safeAreaPadding(.bottom, focus == .note ? 4 * AppSpacing.section : 0)
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            if editing {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Speichern", action: save)
+                }
+            }
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button("Fertig") { focus = nil }
             }
         }
         .onAppear {
-            wirk = store.wirkDefault
+            if !editing { wirk = store.wirkDefault }
         }
-        .onChange(of: medType) { _, _ in
-            dose = medType.doses.first ?? "—"
-            if medType == .keine {
-                activeIngredient = "Paracetamol"
+        .onDisappear { focus = nil }
+        .onChange(of: store.activeChildId) { focus = nil }
+        .onChange(of: entry.medType) { _, type in
+            entry.dose = type.doses.first ?? "—"
+            if type == .keine || entry.activeIngredient == "—" {
+                entry.activeIngredient = "Paracetamol"
             }
         }
-    }
-
-    // MARK: - Hilfsansichten
-
-    @ViewBuilder
-    private var tempBadge: some View {
-        if let t = parsedTemp {
-            let cls = tempClass(for: t)
-            Text(cls.label)
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(color(for: cls).opacity(0.2), in: Capsule())
-                .foregroundColor(color(for: cls))
+        .alert("Eintrag nicht gespeichert", isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
         }
     }
-
-    private func tempClass(for t: Double) -> TempClass {
-        if t < 37.5 { return .normal }
-        if t < 38.5 { return .elevated }
-        return .fever
-    }
-
-    private func color(for cls: TempClass) -> Color {
-        switch cls {
-        case .normal: return .green
-        case .elevated: return .orange
-        case .fever: return .red
-        }
-    }
-
-    /// Akzeptiert Punkt und Komma als Dezimaltrennzeichen.
-    private var parsedTemp: Double? {
-        let normalized = tempText.replacingOccurrences(of: ",", with: ".")
-        guard let value = Double(normalized) else { return nil }
-        return value
-    }
-
-    // MARK: - Speichern
 
     private func save() {
-        errorText = nil
-
-        let temp = parsedTemp
-        if let temp, temp < 34 || temp > 42.5 {
-            errorText = "Bitte gültige Temperatur eingeben (34–42,5 °C)."
-            return
-        }
-        if temp == nil && medType == .keine {
-            errorText = "Bitte Temperatur oder Fiebermittel angeben."
-            return
-        }
-
-        let entry = FeverEntry(
-            temp: temp,
-            timestamp: timestamp,
-            site: site,
-            medType: medType,
-            dose: medType == .keine ? "—" : dose,
-            activeIngredient: medType == .keine ? "—" : activeIngredient,
-            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-            wirkDurationHours: medType == .zaepfchen ? wirk : nil
-        )
-
-        store.add(entry)
-
-        // Felder zurücksetzen
-        tempText = ""
-        note = ""
-        timestamp = Date()
-        if medType == .zaepfchen {
-            store.setWirkDefault(wirk)
+        do {
+            var draft = entry
+            draft.temp = try FeverEntry.validatedTemperature(tempText, medication: draft.medType)
+            if draft.medType == .keine {
+                draft.dose = "—"
+                draft.activeIngredient = "—"
+            }
+            draft.wirkDurationHours = draft.medType == .zaepfchen ? wirk : nil
+            if !editing { draft.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines) }
+            try store.save(draft, editing: editing)
+            focus = nil
+            if editing {
+                dismiss()
+            } else {
+                if draft.medType == .zaepfchen { store.setWirkDefault(wirk) }
+                entry.id = UUID()
+                entry.note = ""
+                entry.timestamp = Date()
+                tempText = ""
+            }
+        } catch let error as FeverEntry.ValidationError {
+            errorText = error.localizedDescription
+        } catch {
+            errorText = String(localized: "Die Daten konnten nicht gespeichert werden. Deine Eingaben bleiben erhalten. Bitte prüfe den Speicherplatz und versuche es erneut.")
         }
     }
 }

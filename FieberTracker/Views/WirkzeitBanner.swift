@@ -12,7 +12,7 @@ struct WirkzeitBanner: View {
             let total = end.timeIntervalSince(entry.timestamp)
             let left = end.timeIntervalSince(now)
 
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: AppSpacing.small) {
                 HStack {
                     Label("Wirkzeit · " + entry.medType.rawValue, systemImage: "pills")
                         .font(.subheadline.bold())
@@ -42,7 +42,7 @@ struct WirkzeitBanner: View {
                 ProgressView(value: min(max(left / max(total, 1), 0), 1))
                     .tint(left <= 0 ? .gray : (left < 2 * 3600 ? .orange : .red))
             }
-            .padding(14)
+            .padding(AppSpacing.card)
             .background(
                 (left <= 0 ? Color.gray : Color.red).opacity(0.12),
                 in: RoundedRectangle(cornerRadius: 12)
@@ -57,7 +57,7 @@ struct WirkzeitBanner: View {
     }
 
     private func timeColumn(label: String, date: Date) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+        VStack(alignment: .leading, spacing: AppSpacing.tight) {
             Text(label)
                 .foregroundColor(.secondary)
             Text(Self.timeFormatter.string(from: date))

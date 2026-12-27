@@ -35,14 +35,10 @@ struct VerlaufView: View {
     @State private var exportFailed = false
     @State private var confirmClear = false
 
-    private var filtered: [FeverEntry] {
-        store.filteredEntries(hours: range.hours)
-            .sorted { $0.timestamp > $1.timestamp }
-    }
-
     var body: some View {
+        let filtered = store.filteredEntries(hours: range.hours).sorted { $0.timestamp > $1.timestamp }
         List {
-            if let med = store.latestMedEntry {
+            if let med = filtered.first(where: { $0.medType != .keine }) {
                 Section {
                     WirkzeitBanner(entry: med)
                         .listRowInsets(EdgeInsets())
@@ -58,7 +54,7 @@ struct VerlaufView: View {
             }
 
             Section {
-                statsRow
+                statsRow(filtered)
             } header: {
                 Text("Statistik")
             }
@@ -76,9 +72,8 @@ struct VerlaufView: View {
                         .onTapGesture { editing = entry }
                 }
                 .onDelete { indexSet in
-                    let entries = filtered
-                    for index in indexSet where index < entries.count {
-                        store.delete(id: entries[index].id)
+                    for index in indexSet where index < filtered.count {
+                        store.delete(id: filtered[index].id)
                     }
                 }
             } header: {
@@ -89,6 +84,7 @@ struct VerlaufView: View {
                 }
             }
         }
+        .listSectionSpacing(AppSpacing.section)
         .sheet(item: $editing) { entry in
             EditEntrySheet(entry: entry)
         }
@@ -106,7 +102,7 @@ struct VerlaufView: View {
         .toolbar {
             ToolbarItemGroup(placement: .navigationBarTrailing) {
                 Button {
-                    exportPDF()
+                    exportPDF(filtered)
                 } label: {
                     Image(systemName: "doc")
                 }
@@ -133,20 +129,20 @@ struct VerlaufView: View {
 
     // MARK: - Statistik
 
-    private var statsRow: some View {
+    private func statsRow(_ filtered: [FeverEntry]) -> some View {
         let s = FeverStore.stats(for: filtered)
         return HStack {
             stat(value: String(s.count), label: "Messungen")
             Spacer()
-            stat(value: s.max.map { TempChart.number($0) } ?? "—", label: "Höchst °C")
+            stat(value: s.max.map { FeverEntry.number($0) } ?? "—", label: "Höchst °C")
             Spacer()
-            stat(value: s.avg.map { TempChart.number($0) } ?? "—", label: "Ø Temp °C")
+            stat(value: s.avg.map { FeverEntry.number($0) } ?? "—", label: "Ø Temp °C")
         }
         .frame(maxWidth: .infinity)
     }
 
     private func stat(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: AppSpacing.tight) {
             Text(value)
                 .font(.title2.bold())
             Text(label)
@@ -157,9 +153,8 @@ struct VerlaufView: View {
 
     // MARK: - PDF
 
-    private func exportPDF() {
+    private func exportPDF(_ entries: [FeverEntry]) {
         guard let child = store.activeChild else { return }
-        let entries = filtered
         guard !entries.isEmpty else { return }
         do {
             let url = try PDFExporter.export(child: child, entries: entries, period: range.rawValue)
@@ -185,17 +180,21 @@ struct EntryRow: View {
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AppSpacing.small) {
             HStack {
-                Text(entry.temp.map { TempChart.number($0) + " °C" } ?? "—")
+                Text(entry.temperatureText)
                     .font(.title3.bold())
                 Spacer()
                 Text(Self.formatter.string(from: entry.timestamp))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            HStack(spacing: 6) {
-                badge
+            HStack(spacing: AppSpacing.small) {
+                if entry.hasInvalidTemperature {
+                    Text("Ungültiger Messwert").font(.caption.bold())
+                } else if entry.temp != nil {
+                    badge
+                }
                 if entry.medType != .keine {
                     chip(icon: "pills", text: entry.medType.rawValue + " · " + entry.dose + " · " + entry.activeIngredient)
                 }
@@ -203,36 +202,29 @@ struct EntryRow: View {
                     chip(icon: "note.text", text: "Notiz")
                 }
             }
-            Text(entry.site.rawValue)
-                .font(.caption)
-                .foregroundColor(.secondary)
+            if entry.temp != nil {
+                Text(entry.site.rawValue)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
-        .padding(.vertical, 2)
     }
 
     private var badge: some View {
         let cls = entry.tempClass
         return Text(cls.label)
             .font(.caption2.bold())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(color(for: cls).opacity(0.18), in: Capsule())
-            .foregroundColor(color(for: cls))
-    }
-
-    private func color(for cls: TempClass) -> Color {
-        switch cls {
-        case .normal: return .green
-        case .elevated: return .orange
-        case .fever: return .red
-        }
+            .padding(.horizontal, AppSpacing.small)
+            .padding(.vertical, AppSpacing.tight)
+            .background(cls.color.opacity(0.18), in: Capsule())
+            .foregroundStyle(.primary)
     }
 
     private func chip(icon: String, text: String) -> some View {
         Label(text, systemImage: icon)
             .font(.caption2)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, AppSpacing.small)
+            .padding(.vertical, AppSpacing.tight)
             .background(Color(.tertiarySystemFill), in: Capsule())
     }
 }
