@@ -487,3 +487,63 @@ extension RegressionTests {
         #expect(try Data(contentsOf: LocalDataStore(url: fixture.file).backupURL) == bytes)
     }
 }
+
+extension RegressionTests {
+    @Test(arguments: [true, false])
+    func migratedHistoryThroughEditorAndExport(legacy: Bool) throws {
+        let fixture = try Fixture()
+        let groups = """
+        {"test-a":[
+            {"id":"00000000-0000-4000-8000-000000000001","timestamp":750000000,
+             "temp":38.2,"site":"Ohr","medType":"Zäpfchen","dose":"75 mg",
+             "activeIngredient":"Paracetamol","wirkDurationHours":6,"note":"Original"},
+            {"id":"00000000-0000-4000-8000-000000000002","timestamp":749900000,
+             "temp":37,"site":"Oral","medType":"Keines","dose":"—","activeIngredient":"—","note":"Altwert"}],
+         "test-b":[\(legacyMedication)]}
+        """
+        let container = """
+        {"children":[{"id":"test-b","name":"Profil B","emoji":"B","createdAt":0},
+                     {"id":"test-a","name":"Profil A","emoji":"A","createdAt":1}],
+         "entriesByChild":\(groups)}
+        """
+        let original = Data((legacy ? groups : container).utf8)
+        try original.write(to: fixture.file)
+        fixture.prefs.set("test-a", forKey: "activeChildId")
+        fixture.prefs.set(true, forKey: "healthKitEnabled")
+        let store = fixture.load()
+        #expect(store.activeChildId == "test-a")
+        let other = store.entries(for: "test-b")
+        #expect(other.count == 1)
+        let event = try #require(store.activeEntries.first)
+        let edit = EntryDraft(childID: store.activeChildId, entry: event)
+        edit.tempText = "38,6"
+        edit.entry.note = "Bearbeitet"
+        try edit.save(in: store)
+        #expect(fixture.exports.isEmpty)
+        let draft = EntryDraft(childID: store.activeChildId)
+        draft.entry.timestamp = now.addingTimeInterval(-3600)
+        draft.tempText = "37,4"
+        try draft.save(in: store)
+        #expect(fixture.exports == [37.4])
+        let reopened = fixture.load()
+        let child = try #require(reopened.activeChild)
+        let range = VerlaufView.Range.h24
+        let filtered = reopened.filteredEntries(hours: range.hours, now: now)
+        let stats = FeverStore.stats(for: filtered)
+        #expect(stats.count == 2 && stats.min == 37.4 && stats.max == 38.6 && stats.avg == 38)
+        let edited = try #require(filtered.first { $0.id == event.id })
+        #expect(edited.medication == event.medication && edited.temperature.site == .ohr)
+        #expect(edited.timestamp == event.timestamp && edited.wirkEndDate == event.wirkEndDate)
+        let scheduled = try #require(fixture.notifications.last)
+        #expect(scheduled.count == 3 && scheduled == reopened.activeEntries)
+        #expect(scheduled.filter { $0.medication.type != .keine }.map(\.id) == [event.id])
+        let pdf = try PDFExporter.makePDF(child: child, entries: filtered, period: range.rawValue)
+        let text = try #require(PDFDocument(data: pdf)?.string)
+        #expect(text.contains("Bearbeitet") && text.contains("38,6") && text.contains("37,4"))
+        #expect(text.components(separatedBy: "75 mg").count == 2)
+        #expect(!text.contains("Altwert") && !text.contains("Probe"))
+        reopened.select("test-b")
+        #expect(reopened.activeEntries == other)
+        #expect(try Data(contentsOf: LocalDataStore(url: fixture.file).backupURL) == original)
+    }
+}
