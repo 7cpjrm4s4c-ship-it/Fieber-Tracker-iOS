@@ -26,7 +26,7 @@ struct SettingsView: View {
                     Text("8 Stunden").tag(8)
                 }
             } header: {
-                Text("Erfassung")
+                Text("Fieber")
             } footer: {
                 Text("Dieser Wert wird bei neuen Zäpfchen-Einträgen vorausgewählt. Saft hat eine feste Wirkzeit von 8 Stunden.")
             }
@@ -79,7 +79,7 @@ struct SettingsView: View {
                 Text("Datenschutz")
             }
         }
-        .listSectionSpacing(AppSpacing.section)
+        .groupedContent()
         .navigationTitle("Einstellungen")
         .navigationBarTitleDisplayMode(.inline)
     }

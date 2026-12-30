@@ -23,13 +23,6 @@ final class FeverStore: ObservableObject {
     private let fileURL: URL
     private let prefs = UserDefaults.standard
 
-    /// IDs der vormals fest hinterlegten Kinder; für die Migration alter Datenbestände.
-    private static let legacyChildren: [String: (name: String, emoji: String)] = [
-        "child-leni": ("Leni", "👧🏻"),
-        "child-rosa": ("Rosa", "👶🏻"),
-        "child-ben": ("Ben", "👦🏻")
-    ]
-
     init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         fileURL = dir.appendingPathComponent("fieber-tracker-data.json")
@@ -184,7 +177,9 @@ final class FeverStore: ObservableObject {
     private func loadData() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
 
-        if let decoded = try? JSONDecoder().decode(AppData.self, from: data) {
+        // Both fields are optional, so decoding alone also succeeds for a legacy dictionary.
+        if let decoded = try? JSONDecoder().decode(AppData.self, from: data),
+           decoded.children != nil || decoded.entriesByChild != nil {
             children = decoded.children ?? []
             entriesByChild = decoded.entriesByChild ?? [:]
             return
@@ -213,20 +208,10 @@ final class FeverStore: ObservableObject {
         guard children.isEmpty else { return }
 
         if !entriesByChild.isEmpty {
-            // Bekannte IDs in fester Reihenfolge materialisieren,
-            // danach unbekannte Schlüssel, damit keine Einträge verloren gehen.
-            var migrated: [Child] = []
-            let keys = entriesByChild.keys
-            let legacyOrder = ["child-leni", "child-rosa", "child-ben"]
-            for key in legacyOrder where keys.contains(key) {
-                if let info = Self.legacyChildren[key] {
-                    migrated.append(Child(id: key, name: info.name, emoji: info.emoji))
-                }
+            // Legacy files contain only IDs. Preserve the keys that link each profile to its entries.
+            children = entriesByChild.keys.sorted().enumerated().map { index, id in
+                Child(id: id, name: "Kind \(index + 1)", emoji: "👶🏻")
             }
-            for key in keys.sorted() where migrated.allSatisfy({ $0.id != key }) {
-                migrated.append(Child(id: key, name: "Kind", emoji: "👶🏻"))
-            }
-            children = migrated
             persist()
             prefs.set(true, forKey: "didInitializeChildren")
         } else if !prefs.bool(forKey: "didInitializeChildren") {

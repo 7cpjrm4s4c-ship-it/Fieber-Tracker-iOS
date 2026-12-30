@@ -1,12 +1,6 @@
 import SwiftUI
 
 struct VerlaufView: View {
-    private struct SharedPDF: Identifiable {
-        let url: URL
-
-        var id: String { url.absoluteString }
-    }
-
     @EnvironmentObject private var store: FeverStore
 
     enum Range: String, CaseIterable, Identifiable {
@@ -29,19 +23,25 @@ struct VerlaufView: View {
         }
     }
 
-    @State private var range: Range = .all
+    var scrollRequest = 0
+    @Binding var range: Range
+    let filtered: [FeverEntry]
     @State private var editing: FeverEntry?
-    @State private var sharedPDF: SharedPDF?
-    @State private var exportFailed = false
-    @State private var confirmClear = false
-
     var body: some View {
-        let filtered = store.filteredEntries(hours: range.hours).sorted { $0.timestamp > $1.timestamp }
-        List {
-            if let med = filtered.first(where: { $0.medType != .keine }) {
+        ScrollViewReader { proxy in
+            history(filtered)
+                .onChange(of: scrollRequest) { proxy.scrollTo("historyTop", anchor: .top) }
+        }
+    }
+
+    private func history(_ filtered: [FeverEntry]) -> some View {
+        let medication = filtered.first { $0.medType != .keine }
+        return List {
+            if let med = medication {
                 Section {
                     WirkzeitBanner(entry: med)
                         .listRowInsets(EdgeInsets())
+                        .id("historyTop")
                 }
             }
 
@@ -51,6 +51,7 @@ struct VerlaufView: View {
                         Text(r.rawValue).tag(r)
                     }
                 }
+                .id(medication == nil ? "historyTop" : "range")
             }
 
             Section {
@@ -84,46 +85,9 @@ struct VerlaufView: View {
                 }
             }
         }
-        .listSectionSpacing(AppSpacing.section)
+        .groupedContent(top: 0)
         .sheet(item: $editing) { entry in
-            EditEntrySheet(entry: entry)
-        }
-        .sheet(item: $sharedPDF) { pdf in
-            ShareSheet(url: pdf.url) { failed in
-                sharedPDF = nil
-                exportFailed = failed
-            }
-        }
-        .alert("PDF konnte nicht erstellt oder geteilt werden", isPresented: $exportFailed) {
-            Button("OK", role: .cancel) {}
-        } message: {
-            Text("Bitte prüfe den verfügbaren Speicherplatz und versuche es erneut.")
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    exportPDF(filtered)
-                } label: {
-                    Image(systemName: "doc")
-                }
-                .accessibilityLabel("PDF für den ausgewählten Zeitraum exportieren")
-                .disabled(filtered.isEmpty || sharedPDF != nil)
-                Button {
-                    confirmClear = true
-                } label: {
-                    Image(systemName: "trash")
-                }
-            }
-        }
-        .confirmationDialog(
-            "Alle Einträge von " + (store.activeChild?.name ?? "dem ausgewählten Kind") + " löschen?",
-            isPresented: $confirmClear,
-            titleVisibility: .visible
-        ) {
-            Button("Löschen", role: .destructive) {
-                store.clearActiveChild()
-            }
-            Button("Abbrechen", role: .cancel) {}
+            EditEntrySheet(entry: entry, childID: store.activeChildId)
         }
     }
 
@@ -148,6 +112,62 @@ struct VerlaufView: View {
             Text(label)
                 .font(.caption)
                 .foregroundColor(.secondary)
+        }
+    }
+
+}
+
+struct HistoryActions: ToolbarContent {
+    @EnvironmentObject private var store: FeverStore
+    let filtered: [FeverEntry]
+    let range: VerlaufView.Range
+
+    private struct SharedPDF: Identifiable {
+        let url: URL
+
+        var id: String { url.absoluteString }
+    }
+
+    @State private var sharedPDF: SharedPDF?
+    @State private var exportFailed = false
+    @State private var confirmClear = false
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                exportPDF(filtered)
+            } label: {
+                Label("PDF teilen", systemImage: "square.and.arrow.up")
+            }
+            .disabled(filtered.isEmpty || sharedPDF != nil)
+            .sheet(item: $sharedPDF) { pdf in
+                ShareSheet(url: pdf.url) { failed in
+                    sharedPDF = nil
+                    exportFailed = failed
+                }
+            }
+            .alert("PDF konnte nicht erstellt oder geteilt werden", isPresented: $exportFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Bitte prüfe den verfügbaren Speicherplatz und versuche es erneut.")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                confirmClear = true
+            } label: {
+                Label("Alle Einträge löschen", systemImage: "trash")
+            }
+            .confirmationDialog(
+                "Alle Einträge von " + (store.activeChild?.name ?? "dem ausgewählten Kind") + " löschen?",
+                isPresented: $confirmClear,
+                titleVisibility: .visible
+            ) {
+                Button("Löschen", role: .destructive) {
+                    store.clearActiveChild()
+                }
+                Button("Abbrechen", role: .cancel) {}
+            }
         }
     }
 
@@ -180,7 +200,7 @@ struct EntryRow: View {
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: AppSpacing.small) {
+        VStack(alignment: .leading, spacing: AppSpacing.standard) {
             HStack {
                 Text(entry.temperatureText)
                     .font(.title3.bold())
@@ -189,7 +209,7 @@ struct EntryRow: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            HStack(spacing: AppSpacing.small) {
+            HStack(spacing: AppSpacing.standard) {
                 if entry.hasInvalidTemperature {
                     Text("Ungültiger Messwert").font(.caption.bold())
                 } else if entry.temp != nil {
@@ -214,7 +234,7 @@ struct EntryRow: View {
         let cls = entry.tempClass
         return Text(cls.label)
             .font(.caption2.bold())
-            .padding(.horizontal, AppSpacing.small)
+            .padding(.horizontal, AppSpacing.standard)
             .padding(.vertical, AppSpacing.tight)
             .background(cls.color.opacity(0.18), in: Capsule())
             .foregroundStyle(.primary)
@@ -223,7 +243,7 @@ struct EntryRow: View {
     private func chip(icon: String, text: String) -> some View {
         Label(text, systemImage: icon)
             .font(.caption2)
-            .padding(.horizontal, AppSpacing.small)
+            .padding(.horizontal, AppSpacing.standard)
             .padding(.vertical, AppSpacing.tight)
             .background(Color(.tertiarySystemFill), in: Capsule())
     }

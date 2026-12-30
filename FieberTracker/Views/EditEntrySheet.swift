@@ -1,11 +1,15 @@
 import SwiftUI
 
 struct EditEntrySheet: View {
-    let entry: FeverEntry
+    @State private var draft: EntryDraft
+
+    init(entry: FeverEntry, childID: String?) {
+        _draft = State(initialValue: EntryDraft(childID: childID, entry: entry))
+    }
 
     var body: some View {
         NavigationStack {
-            ErfassungView(entry: entry)
+            ErfassungView(draft: draft)
                 .navigationTitle("Bearbeiten")
                 .navigationBarTitleDisplayMode(.inline)
         }

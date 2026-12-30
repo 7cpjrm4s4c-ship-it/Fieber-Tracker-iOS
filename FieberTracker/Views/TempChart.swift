@@ -71,7 +71,7 @@ struct TempChart: View {
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity)
-                .padding(.vertical, AppSpacing.card)
+                .padding(.vertical, AppSpacing.standard)
         }
     }
 

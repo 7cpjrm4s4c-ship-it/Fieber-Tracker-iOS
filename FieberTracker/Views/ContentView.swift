@@ -2,48 +2,116 @@ import SwiftUI
 
 enum AppSpacing {
     static let tight: CGFloat = 4
-    static let small: CGFloat = 8
-    static let card: CGFloat = 12
-    static let section: CGFloat = 16
+    static let standard: CGFloat = 10
+    static let cardRadius: CGFloat = 20
+}
+
+extension View {
+    func groupedContent(top: CGFloat = AppSpacing.standard) -> some View {
+        self
+            .listSectionSpacing(AppSpacing.standard)
+            .contentMargins(.top, top, for: .scrollContent)
+            .scrollContentBackground(.hidden)
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+    }
 }
 
 struct ContentView: View {
+    private enum Area { case fever, illness, history }
 
     @EnvironmentObject private var store: FeverStore
     @State private var confirmation: UUID?
-    @State private var tab = 0
+    @State private var tab: Area = .fever
+    @State private var range: VerlaufView.Range = .all
+    @State private var feverScroll = 0
+    @State private var historyScroll = 0
+    @State private var draft = EntryDraft(childID: nil)
+    @State private var pendingChild: Child?
+    @State private var saveError: String?
+
+    private var selection: Binding<Area> {
+        Binding(get: { tab }, set: { next in
+            if next == tab {
+                switch next {
+                case .fever: feverScroll += 1
+                case .history: historyScroll += 1
+                case .illness: break
+                }
+            }
+            tab = next
+        })
+    }
 
     var body: some View {
+        let filtered = store.filteredEntries(hours: range.hours).sorted { $0.timestamp > $1.timestamp }
         NavigationStack {
             VStack(spacing: 0) {
                 if store.activeChild != nil {
                     childSelector
                         .padding(.horizontal)
-                        .padding(.vertical, AppSpacing.small)
+                        .padding(.vertical, AppSpacing.standard)
 
-                    Picker("Ansicht", selection: $tab) {
-                        Text("📝 Erfassung").tag(0)
-                        Text("📋 Verlauf").tag(1)
+                    TabView(selection: selection) {
+                        Tab("Fieber", systemImage: "thermometer", value: Area.fever) {
+                            ErfassungView(draft: draft, scrollRequest: feverScroll)
+                        }
+                        Tab("Krankheit", systemImage: "cross.case", value: Area.illness) {
+                            ContentUnavailableView("Krankheit", systemImage: "cross.case",
+                                description: Text("Dieser Bereich ist noch nicht verfügbar."))
+                                .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                        }
+                        Tab("Verlauf", systemImage: "chart.line.uptrend.xyaxis", value: Area.history) {
+                            VerlaufView(scrollRequest: historyScroll, range: $range, filtered: filtered)
+                        }
                     }
-                    .pickerStyle(.segmented)
-                    .padding(.horizontal)
-
-                    if tab == 0 {
-                        ErfassungView()
-                    } else {
-                        VerlaufView()
-                    }
+                    .tabBarMinimizeBehavior(.never)
                 } else {
                     emptyState
                 }
             }
-            .overlay(alignment: .bottom) {
+            .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+            .toolbarBackground(Color(uiColor: .systemGroupedBackground), for: .navigationBar)
+            .toolbarBackgroundVisibility(.visible, for: .navigationBar)
+            .onChange(of: store.activeChildId, initial: true) {
+                guard draft.childID != store.activeChildId else { return }
+                draft = EntryDraft(childID: store.activeChildId, wirkDefault: store.wirkDefault)
+            }
+            .onChange(of: store.wirkDefault) {
+                if !draft.hasChanges {
+                    draft = EntryDraft(childID: store.activeChildId, wirkDefault: store.wirkDefault)
+                }
+            }
+            .confirmationDialog("Ungespeicherter Eintrag für \(store.activeChild?.name ?? "")",
+                isPresented: Binding(get: { pendingChild != nil }, set: { if !$0 { pendingChild = nil } }),
+                titleVisibility: .visible, presenting: pendingChild
+            ) { child in
+                Button("Speichern und wechseln") {
+                    do {
+                        try draft.save(in: store)
+                        store.select(child.id)
+                    } catch {
+                        saveError = EntryDraft.message(for: error)
+                    }
+                }
+                Button("Verwerfen und wechseln", role: .destructive) { store.select(child.id) }
+                Button("Abbrechen", role: .cancel) {}
+            }
+            .alert("Eintrag nicht gespeichert", isPresented: Binding(
+                get: { saveError != nil }, set: { if !$0 { saveError = nil } }
+            )) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(saveError ?? "")
+            }
+            .overlay(alignment: .top) {
                 if confirmation != nil {
                     Label("Eintrag gespeichert", systemImage: "checkmark.circle.fill")
                         .font(.subheadline.weight(.medium))
-                        .padding(AppSpacing.card)
+                        .padding(AppSpacing.standard)
                         .background(.regularMaterial, in: Capsule())
-                        .padding(.bottom, AppSpacing.section)
+                        .padding(.top, AppSpacing.standard)
                         .allowsHitTesting(false)
                 }
             }
@@ -58,21 +126,25 @@ struct ContentView: View {
             .navigationTitle("Fieber Tracker")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if tab == .history && store.activeChild != nil {
+                    HistoryActions(filtered: filtered, range: range)
+                }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink {
                         SettingsView()
                     } label: {
-                        Image(systemName: "gearshape")
+                        Label("Einstellungen", systemImage: "gearshape")
                     }
                 }
             }
         }
+        .environment(draft)
     }
 
     // MARK: - Leerer Zustand (kein Kind angelegt)
 
     private var emptyState: some View {
-        VStack(spacing: AppSpacing.section) {
+        VStack(spacing: AppSpacing.standard) {
             Spacer()
             Text("👶")
                 .font(.system(size: 56))
@@ -88,7 +160,7 @@ struct ContentView: View {
             } label: {
                 Label("Kind anlegen", systemImage: "person.crop.circle.badge.plus")
                     .bold()
-                    .padding(.horizontal, AppSpacing.small)
+                    .padding(.horizontal, AppSpacing.standard)
             }
             .buttonStyle(.borderedProminent)
             Spacer()
@@ -102,7 +174,12 @@ struct ContentView: View {
         Menu {
             ForEach(store.children) { child in
                 Button {
-                    store.select(child.id)
+                    guard child.id != store.activeChildId else { return }
+                    if draft.hasChanges {
+                        pendingChild = child
+                    } else {
+                        store.select(child.id)
+                    }
                 } label: {
                     Label(child.name, systemImage: child.id == store.activeChildId ? "checkmark" : "person")
                 }
@@ -114,7 +191,7 @@ struct ContentView: View {
                 Label("Kinder verwalten", systemImage: "person.crop.circle.badge.plus")
             }
         } label: {
-            HStack(spacing: AppSpacing.card) {
+            HStack(spacing: AppSpacing.standard) {
                 Text(store.activeChild?.emoji ?? "👶")
                     .font(.system(size: 34))
                 VStack(alignment: .leading, spacing: AppSpacing.tight) {
@@ -129,8 +206,8 @@ struct ContentView: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            .padding(AppSpacing.card)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 12))
+            .padding(AppSpacing.standard)
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: AppSpacing.cardRadius, style: .continuous))
         }
     }
 
