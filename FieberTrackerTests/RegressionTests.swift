@@ -5,8 +5,8 @@ import UserNotifications
 
 private let now = Date(timeIntervalSinceReferenceDate: 750_000_000)
 
-private func sample(_ temp: Double? = 38, at date: Date = now, medication: MedType = .keine) -> FeverEntry {
-    FeverEntry(temp: temp, timestamp: date, site: .oral, medType: medication,
+private func sample(_ temp: Double? = 38, at date: Date = now, medication: MedType = .keine) -> HealthEvent {
+    HealthEvent(temp: temp, timestamp: date, site: .oral, medType: medication,
                dose: "Test", activeIngredient: "Probe", note: "ÄÖÜ 🌡️")
 }
 
@@ -15,7 +15,7 @@ private final class Fixture {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let prefs: UserDefaults
     var file: URL { directory.appendingPathComponent("test.json") }
-    var notifications: [[FeverEntry]] = []
+    var notifications: [[HealthEvent]] = []
     var exports: [Double] = []
 
     init() throws {
@@ -40,21 +40,21 @@ struct RegressionTests {
     @Test(arguments: ["34", "42,5", " 38.5 ", "38,5"])
     func valid(_ text: String) throws {
         let expected = Double(text.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ",", with: "."))
-        #expect(try FeverEntry.validatedTemperature(text, medication: .keine) == expected)
+        #expect(try HealthEvent.validatedTemperature(text, medication: .keine) == expected)
     }
 
     @Test(arguments: ["33.9", "42,6", "NaN", "38..5", "abc", "-1"])
     func invalid(_ text: String) {
-        #expect(throws: FeverEntry.ValidationError.invalid) {
-            try FeverEntry.validatedTemperature(text, medication: .saft)
+        #expect(throws: HealthEvent.ValidationError.invalid) {
+            try HealthEvent.validatedTemperature(text, medication: .saft)
         }
     }
 
     @Test func missing() throws {
-        #expect(throws: FeverEntry.ValidationError.missing) {
-            try FeverEntry.validatedTemperature(" ", medication: .keine)
+        #expect(throws: HealthEvent.ValidationError.missing) {
+            try HealthEvent.validatedTemperature(" ", medication: .keine)
         }
-        #expect(try FeverEntry.validatedTemperature("", medication: .saft) == nil)
+        #expect(try HealthEvent.validatedTemperature("", medication: .saft) == nil)
     }
 
     @Test(arguments: [24, 48, 168, 720])
@@ -101,12 +101,12 @@ extension RegressionTests {
         }
         let event = try #require(store.activeEntries.first)
         #expect(event.id.uuidString == "00000000-0000-4000-8000-000000000001")
-        #expect(event.timestamp == now && event.temp == 43 && event.hasInvalidTemperature)
-        #expect(event.note == "Ä 🌡️" && event.medType == .saft && event.dose == "Probe")
-        #expect(event.activeIngredient == "Test" && event.site == .oral)
+        #expect(event.timestamp == now && event.temperature.value == 43 && event.hasInvalidTemperature)
+        #expect(event.note == "Ä 🌡️" && event.medication.type == .saft && event.medication.dose == "Probe")
+        #expect(event.medication.activeIngredient == "Test" && event.temperature.site == .oral)
         let reloaded = fixture.load()
         #expect(reloaded.children == store.children)
-        #expect(reloaded.entriesByChild == ["test-a": [event], "test-b": []])
+        #expect(reloaded.entries(for: "test-a") == [event] && reloaded.entries(for: "test-b").isEmpty)
         #expect(fixture.exports.isEmpty)
     }
 
@@ -121,7 +121,8 @@ extension RegressionTests {
         try store.save(event, editing: false)
         event.note = "Bearbeitet"
         try store.save(event, editing: true)
-        #expect(fixture.load().activeEntries == [event])
+        #expect(fixture.load().activeEntries == store.activeEntries)
+        #expect(store.activeEntries.first?.note == "Bearbeitet" && store.activeEntries.first?.id == event.id)
         let draft = EntryDraft(childID: first)
         draft.tempText = "37,5"
         store.select(second)
@@ -129,18 +130,19 @@ extension RegressionTests {
         #expect(draft.hasChanges && store.activeEntries.isEmpty)
         let other = sample(nil, medication: .saft)
         try store.save(other, editing: false)
+        let savedOther = try #require(store.activeEntries.first)
         let reopened = fixture.load()
-        #expect(reopened.activeChildId == second && reopened.activeEntries == [other])
+        #expect(reopened.activeChildId == second && reopened.activeEntries == [savedOther])
         reopened.select(first)
         try reopened.delete(ids: [event.id])
         #expect(fixture.load().activeEntries.isEmpty)
-        #expect(fixture.load().entries(for: second) == [other])
+        #expect(fixture.load().entries(for: second) == [savedOther])
         try draft.save(in: reopened)
-        #expect(!draft.hasChanges && reopened.activeEntries.first?.temp == 37.5)
+        #expect(!draft.hasChanges && reopened.activeEntries.first?.temperature.value == 37.5)
         try reopened.clearActiveChild()
-        #expect(fixture.load().entries(for: second) == [other])
+        #expect(fixture.load().entries(for: second) == [savedOther])
         try reopened.deleteChild(id: second)
-        #expect(fixture.load().entriesByChild[second] == nil)
+        #expect(!fixture.load().children.contains { $0.id == second })
     }
 
     @Test func failedWritePreservesDraft() throws {
@@ -259,6 +261,7 @@ extension RegressionTests {
         let initial = fixture.load()
         let entry = sample()
         try initial.save(entry, editing: false)
+        let saved = try #require(initial.activeEntries.first)
         let backup = fixture.directory.appendingPathComponent("saved")
         try FileManager.default.moveItem(at: fixture.file, to: backup)
         fixture.notifications.removeAll()
@@ -270,8 +273,8 @@ extension RegressionTests {
         try FileManager.default.removeItem(at: fixture.file)
         try FileManager.default.moveItem(at: backup, to: fixture.file)
         store.retryLoading()
-        #expect(!store.loadFailed && store.activeEntries == [entry])
-        #expect(fixture.notifications == [[entry]])
+        #expect(!store.loadFailed && store.activeEntries == [saved])
+        #expect(fixture.notifications == [[saved]])
     }
 
     @Test func validEmptyStoreStaysEmpty() throws {
@@ -280,7 +283,7 @@ extension RegressionTests {
         try bytes.write(to: fixture.file)
         let store = fixture.load()
         #expect(!store.loadFailed && store.activeChildId == nil && store.children.isEmpty)
-        #expect(try Data(contentsOf: fixture.file) == bytes)
+        #expect(try Data(contentsOf: LocalDataStore(url: fixture.file).backupURL) == bytes)
         try store.addChild(name: "Test", emoji: "A")
         let id = try #require(store.activeChildId)
         try store.deleteChild(id: id)
@@ -298,7 +301,7 @@ extension RegressionTests {
         try store.save(entry, editing: false)
         let confirmation = store.saveConfirmation
         let profiles = store.children
-        let entries = store.entriesByChild
+        let entries = store.activeEntries
         let backup = fixture.directory.appendingPathComponent("saved")
         try FileManager.default.moveItem(at: fixture.file, to: backup)
         try FileManager.default.createDirectory(at: fixture.file, withIntermediateDirectories: false)
@@ -313,7 +316,7 @@ extension RegressionTests {
         #expect(throws: CocoaError.self) { try store.delete(ids: [entry.id]) }
         #expect(throws: CocoaError.self) { try store.clearActiveChild() }
         #expect(throws: CocoaError.self) { try store.deleteChild(id: child.id) }
-        #expect(store.children == profiles && store.entriesByChild == entries)
+        #expect(store.children == profiles && store.activeEntries == entries)
         #expect(store.activeChildId == child.id && store.saveConfirmation == confirmation)
         #expect(fixture.prefs.string(forKey: "activeChildId") == child.id)
         #expect(fixture.notifications.isEmpty && fixture.exports.isEmpty)
@@ -321,7 +324,7 @@ extension RegressionTests {
         try FileManager.default.moveItem(at: backup, to: fixture.file)
         try store.updateChild(edited)
         #expect(fixture.load().activeChild == edited)
-        #expect(fixture.load().activeEntries == [entry])
+        #expect(fixture.load().activeEntries == entries)
     }
 
     @Test func repeatedMedicationID() throws {
@@ -335,8 +338,152 @@ extension RegressionTests {
         var other = entry
         other.id = UUID()
         try store.save(other, editing: false)
-        #expect(fixture.load().activeEntries == [other, entry])
+        #expect(fixture.load().activeEntries.map(\.id) == [other.id, entry.id])
         try store.delete(ids: [entry.id, other.id])
         #expect(fixture.load().activeEntries.isEmpty)
+    }
+}
+
+extension RegressionTests {
+    private var legacyMedication: String {
+        """
+        {"id":"00000000-0000-4000-8000-000000000022","timestamp":123.375,
+         "site":"Ohr","medType":"Zäpfchen","dose":"Test","activeIngredient":"Probe",
+         "note":"Notiz 🧪","wirkDurationHours":6}
+        """
+    }
+
+    @Test func migrationPreservesFieldsAndBackup() throws {
+        let fixture = try Fixture()
+        let storage = LocalDataStore(url: fixture.file)
+        let bytes = Data("""
+        {"children":[{"id":"empty","name":"A","emoji":"A","createdAt":0}],
+         "entriesByChild":{"orphan":[\(legacyMedication)]}}
+        """.utf8)
+        try bytes.write(to: fixture.file)
+        fixture.prefs.set("orphan", forKey: "activeChildId")
+        let store = fixture.load()
+        #expect(store.children.map(\.id) == ["empty", "orphan"])
+        #expect(store.activeChildId == "orphan" && store.activeIllnesses.isEmpty)
+        let event = try #require(store.activeEntries.first)
+        #expect(event.temperature.value == nil && event.temperature.site == .ohr)
+        #expect(event.timestamp.timeIntervalSinceReferenceDate == 123.375)
+        #expect(event.createdAt == nil && event.updatedAt == nil && event.illnessID == nil)
+        #expect(event.medication.wirkDurationHours == 6 && event.medication.type == .zaepfchen)
+        #expect(event.wirkEndDate == event.timestamp.addingTimeInterval(21600))
+        #expect(event.note == "Notiz 🧪" && event.symptoms.isEmpty)
+        #expect(try Data(contentsOf: storage.backupURL) == bytes)
+        let migrated = try Data(contentsOf: fixture.file)
+        let decoded = try JSONDecoder().decode(AppData.self, from: migrated)
+        #expect(decoded.schemaVersion == 1 && decoded.profiles.count == 2)
+        #expect(fixture.load().activeEntries == [event])
+        #expect(try Data(contentsOf: fixture.file) == migrated)
+        #expect(try Data(contentsOf: storage.backupURL) == bytes)
+        #expect(fixture.exports.isEmpty)
+    }
+
+    @Test func interruptedMigrationIsRetryable() throws {
+        let fixture = try Fixture()
+        let storage = LocalDataStore(url: fixture.file)
+        let bytes = Data(#"{"test":[]}"#.utf8)
+        try bytes.write(to: fixture.file)
+        let blocked = fixture.file.appendingPathExtension("migrating")
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+        let store = fixture.load()
+        #expect(store.loadFailed && fixture.notifications.isEmpty)
+        #expect(try Data(contentsOf: fixture.file) == bytes)
+        #expect(try Data(contentsOf: storage.backupURL) == bytes)
+        try FileManager.default.removeItem(at: blocked)
+        store.retryLoading()
+        #expect(!store.loadFailed && store.activeChildId == "test")
+        #expect(try Data(contentsOf: storage.backupURL) == bytes)
+    }
+
+    @Test func conflictingBackupIsNeverReplaced() throws {
+        let fixture = try Fixture()
+        let storage = LocalDataStore(url: fixture.file)
+        let bytes = Data(#"{"test":[]}"#.utf8)
+        let backup = Data(#"{"other":[]}"#.utf8)
+        try bytes.write(to: fixture.file)
+        try backup.write(to: storage.backupURL)
+        #expect(fixture.load().loadFailed)
+        #expect(try Data(contentsOf: fixture.file) == bytes)
+        #expect(try Data(contentsOf: storage.backupURL) == backup)
+    }
+
+    @Test func invalidLegacyDataRemainsUntouched() throws {
+        let fixture = try Fixture()
+        let unknown = legacyMedication.replacingOccurrences(of: "123.375", with: #"123.375,"extra":42"#)
+        let child = #"{"id":"test","name":"A","emoji":"A","createdAt":0}"#
+        for json in [
+            "{\"a\":[\(legacyMedication),\(legacyMedication)]}",
+            "{\"a\":[\(unknown)]}",
+            "{\"children\":[\(child),\(child)],\"entriesByChild\":{}}",
+            #"{"schemaVersion":2,"profiles":[]}"#
+        ] {
+            let bytes = Data(json.utf8)
+            try bytes.write(to: fixture.file)
+            #expect(fixture.load().loadFailed)
+            #expect(try Data(contentsOf: fixture.file) == bytes)
+        }
+        #expect(fixture.notifications.isEmpty)
+    }
+
+    @Test func illnessRelationshipsAreProfileScoped() throws {
+        let fixture = try Fixture()
+        let storage = LocalDataStore(url: fixture.file)
+        let illness = Illness(id: UUID(), title: "Testepisode", startedAt: now,
+                              createdAt: now, updatedAt: now)
+        var event = sample(nil, medication: .saft)
+        event.illnessID = illness.id
+        event.symptoms = ["Test A", "Test B"]
+        event.wellbeing = "Testzustand"
+        event.doctorVisit = "Testtermin"
+        let a = ProfileData(child: Child(id: "a", name: "A", emoji: "A"), illnesses: [illness], events: [event])
+        let b = ProfileData(child: Child(id: "b", name: "B", emoji: "B"))
+        let data = AppData(profiles: [a, b])
+        try storage.write(data)
+        #expect(try storage.load(initialize: false) == data)
+        let store = fixture.load()
+        #expect(store.activeIllnesses == [illness] && store.activeEntries == [event])
+        store.select("b")
+        #expect(throws: CocoaError.self) { try store.save(event, editing: false) }
+        #expect(store.activeEntries.isEmpty && store.activeIllnesses.isEmpty)
+        #expect(try storage.load(initialize: false) == data)
+        var invalid = data
+        invalid.profiles[0].illnesses[0].endedAt = now.addingTimeInterval(-1)
+        #expect(throws: CocoaError.self) { try storage.write(invalid) }
+        #expect(try storage.load(initialize: false) == data)
+    }
+}
+
+extension RegressionTests {
+    @Test func auditDatesAndStableIdentity() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let event = sample(37)
+        try store.save(event, editing: false)
+        var saved = try #require(store.activeEntries.first)
+        let created = try #require(saved.createdAt)
+        #expect(saved.updatedAt == created)
+        saved.note = "Bearbeitung"
+        try store.save(saved, editing: true)
+        let edited = try #require(fixture.load().activeEntries.first)
+        #expect(edited.id == event.id && edited.timestamp == event.timestamp)
+        #expect(edited.createdAt == created)
+        let updated = try #require(edited.updatedAt)
+        #expect(updated >= created)
+    }
+
+    @Test func migrationDoesNotMergeSimilarEntries() throws {
+        let fixture = try Fixture()
+        let other = legacyMedication.replacingOccurrences(of: "000000000022", with: "000000000023")
+        let bytes = Data("{\"entriesByChild\":{\"test\":[\(legacyMedication),\(other)]}}".utf8)
+        try bytes.write(to: fixture.file)
+        let store = fixture.load()
+        #expect(store.activeEntries.count == 2)
+        #expect(store.activeEntries.map { String($0.id.uuidString.suffix(2)) } == ["22", "23"])
+        #expect(fixture.load().activeEntries == store.activeEntries)
+        #expect(try Data(contentsOf: LocalDataStore(url: fixture.file).backupURL) == bytes)
     }
 }

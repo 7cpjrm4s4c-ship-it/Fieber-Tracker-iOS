@@ -3,7 +3,7 @@ import SwiftUI
 struct EditEntrySheet: View {
     @State private var draft: EntryDraft
 
-    init(entry: FeverEntry, childID: String?) {
+    init(entry: HealthEvent, childID: String?) {
         _draft = State(initialValue: EntryDraft(childID: childID, entry: entry))
     }
 

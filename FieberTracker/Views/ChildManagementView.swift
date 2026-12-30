@@ -117,7 +117,7 @@ struct ChildManagementView: View {
         let entries = store.entries(for: child.id)
         if entries.isEmpty { return "Keine Messungen" }
         let last = entries.max { $0.timestamp < $1.timestamp }
-        let tempText = last?.temp.map { String(format: "%.1f °C", $0) } ?? "—"
+        let tempText = last?.temperature.value.map { String(format: "%.1f °C", $0) } ?? "—"
         return String(entries.count) + " Messungen · Zuletzt " + tempText
     }
 }

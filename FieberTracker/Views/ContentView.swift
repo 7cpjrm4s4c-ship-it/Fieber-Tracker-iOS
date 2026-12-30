@@ -236,6 +236,6 @@ struct ContentView: View {
             return "Keine Messungen"
         }
         let title = count == 1 ? "1 Messung" : "\(count) Messungen"
-        return title + " · Zuletzt " + FeverEntry.number(last) + " °C"
+        return title + " · Zuletzt " + HealthEvent.number(last) + " °C"
     }
 }

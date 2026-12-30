@@ -2,7 +2,7 @@ import Charts
 import SwiftUI
 
 struct TempChart: View {
-    let entries: [FeverEntry]
+    let entries: [HealthEvent]
     var height: CGFloat = 180
 
     var body: some View {
@@ -39,7 +39,7 @@ struct TempChart: View {
                     AxisGridLine()
                     AxisValueLabel {
                         if let t = value.as(Double.self) {
-                            Text(verbatim: FeverEntry.number(t))
+                            Text(verbatim: HealthEvent.number(t))
                         }
                     }
                 }

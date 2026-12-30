@@ -75,17 +75,58 @@ enum TempClass {
     }
 }
 
-struct FeverEntry: Identifiable, Codable, Equatable {
-    var id: UUID = UUID()
-    var temp: Double?
-    var timestamp: Date
+struct Illness: Identifiable, Codable, Equatable {
+    let id: UUID
+    var title: String
+    var startedAt: Date
+    var endedAt: Date?
+    var note: String?
+    let createdAt: Date
+    var updatedAt: Date
+}
+
+// Keep the recorded site even for legacy entries without a reading.
+struct TemperatureMeasurement: Codable, Equatable {
+    var value: Double?
     var site: MeasurementSite
-    var medType: MedType
+}
+
+struct MedicationAdministration: Codable, Equatable {
+    var type: MedType
     var dose: String
     var activeIngredient: String
-    var note: String
-    /// Wirkzeit in Stunden; nur für Zäpfchen relevant, sonst nil.
     var wirkDurationHours: Int?
+
+    func endDate(from timestamp: Date) -> Date? {
+        guard type != .keine else { return nil }
+        let hours = type == .zaepfchen ? (wirkDurationHours ?? 8) : 8
+        return timestamp.addingTimeInterval(Double(hours) * 3600)
+    }
+}
+
+struct HealthEvent: Identifiable, Codable, Equatable {
+    var id: UUID
+    var timestamp: Date
+    var illnessID: UUID?
+    var temperature: TemperatureMeasurement
+    var medication: MedicationAdministration
+    var symptoms: [String] = []
+    var wellbeing: String?
+    var doctorVisit: String?
+    var note: String
+    var createdAt: Date?
+    var updatedAt: Date?
+
+    init(id: UUID = UUID(), temp: Double? = nil, timestamp: Date, site: MeasurementSite = .rektal,
+         medType: MedType = .keine, dose: String = "—", activeIngredient: String = "—",
+         note: String = "", wirkDurationHours: Int? = nil) {
+        self.id = id
+        self.timestamp = timestamp
+        temperature = TemperatureMeasurement(value: temp, site: site)
+        medication = MedicationAdministration(type: medType, dose: dose,
+            activeIngredient: activeIngredient, wirkDurationHours: wirkDurationHours)
+        self.note = note
+    }
 
     static func number(_ value: Double) -> String {
         value.formatted(.number.locale(Locale(identifier: "de_DE")).precision(.fractionLength(1)))
@@ -119,33 +160,25 @@ struct FeverEntry: Identifiable, Codable, Equatable {
     }
 
     var measuredTemperature: Double? {
-        guard let temp, Self.temperatureRange.contains(temp) else { return nil }
+        guard let temp = temperature.value, Self.temperatureRange.contains(temp) else { return nil }
         return temp
     }
 
-    var hasInvalidTemperature: Bool { temp != nil && measuredTemperature == nil }
+    var hasInvalidTemperature: Bool { temperature.value != nil && measuredTemperature == nil }
 
     var temperatureText: String {
-        guard let temp else { return "—" }
+        guard let temp = temperature.value else { return "—" }
         if hasInvalidTemperature { return String(temp).replacingOccurrences(of: ".", with: ",") + " °C" }
         return Self.number(temp) + " °C"
     }
 
     var tempClass: TempClass {
-        temp.map(TempClass.init(temperature:)) ?? .normal
+        temperature.value.map(TempClass.init(temperature:)) ?? .normal
     }
 
     /// Ende der Wirkzeit; Saft fest 8 Stunden, Zäpfchen einstellbar 6 bis 8 Stunden.
     var wirkEndDate: Date? {
-        switch medType {
-        case .keine:
-            return nil
-        case .zaepfchen:
-            let hours = Double(wirkDurationHours ?? 8)
-            return timestamp.addingTimeInterval(hours * 3600)
-        case .saft:
-            return timestamp.addingTimeInterval(8 * 3600)
-        }
+        medication.endDate(from: timestamp)
     }
 }
 

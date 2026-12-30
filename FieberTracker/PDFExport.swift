@@ -15,7 +15,7 @@ enum PDFExporter {
         try? FileManager.default.removeItem(at: directory)
     }
 
-    static func export(child: Child, entries: [FeverEntry], period: String) throws -> URL {
+    static func export(child: Child, entries: [HealthEvent], period: String) throws -> URL {
         let data = try makePDF(child: child, entries: entries, period: period)
         let folder = directory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -98,17 +98,17 @@ enum PDFExporter {
         }
     }
 
-    private static func rows(for entry: FeverEntry, date: String) -> [Row] {
+    private static func rows(for entry: HealthEvent, date: String) -> [Row] {
         var medication = ["—"]
-        if entry.medType != .keine {
-            medication = [entry.medType.rawValue, entry.dose, entry.activeIngredient].filter { !$0.isEmpty }
-            if entry.medType == .zaepfchen, let hours = entry.wirkDurationHours {
+        if entry.medication.type != .keine {
+            medication = [entry.medication.type.rawValue, entry.medication.dose, entry.medication.activeIngredient].filter { !$0.isEmpty }
+            if entry.medication.type == .zaepfchen, let hours = entry.medication.wirkDurationHours {
                 medication.append("Wirkzeit: \(hours) h")
             }
         }
         let details = lines(medication.joined(separator: " · "), width: width - 318)
         let temperature = entry.hasInvalidTemperature ? "Ungültig" : entry.temperatureText
-        var rows: [Row] = [.values([date, temperature, entry.temp == nil ? "—" : entry.site.rawValue,
+        var rows: [Row] = [.values([date, temperature, entry.temperature.value == nil ? "—" : entry.temperature.site.rawValue,
                                     details.first ?? "—"])]
         rows += details.dropFirst().map { .values(["", "", "", $0]) }
         if entry.hasInvalidTemperature {
@@ -121,7 +121,7 @@ enum PDFExporter {
         return rows
     }
 
-    private static func paginate(_ entries: [FeverEntry], formatter: DateFormatter, firstTop: CGFloat) -> [[Row]] {
+    private static func paginate(_ entries: [HealthEvent], formatter: DateFormatter, firstTop: CGFloat) -> [[Row]] {
         let bottom = page.height - margin * 2 - 30
         var pages: [[Row]] = [[]]
         var y = firstTop
@@ -147,7 +147,7 @@ enum PDFExporter {
         return pages
     }
 
-    private static func chartImage(_ entries: [FeverEntry]) throws -> UIImage {
+    private static func chartImage(_ entries: [HealthEvent]) throws -> UIImage {
         let chart = TempChart(entries: entries, height: 174)
             .frame(width: width, height: 182)
             .background(Color.white)
@@ -160,7 +160,7 @@ enum PDFExporter {
         return image
     }
 
-    static func makePDF(child: Child, entries: [FeverEntry], period: String) throws -> Data {
+    static func makePDF(child: Child, entries: [HealthEvent], period: String) throws -> Data {
         guard !entries.isEmpty else { throw ExportError.empty }
         let sorted = entries.sorted { $0.timestamp < $1.timestamp }
         let formatter = DateFormatter()
@@ -188,7 +188,7 @@ enum PDFExporter {
                     label("Berichtszeitraum: \(period)  ·  \(interval)", 0, 80, limit: width)
                     label("Erstellt am \(created) Uhr", 0, 95, color: muted)
                     let values = [stats.min, stats.max, stats.avg].map {
-                        $0.map { FeverEntry.number($0) + " °C" } ?? "—"
+                        $0.map { HealthEvent.number($0) + " °C" } ?? "—"
                     } + [String(stats.count)]
                     let cell = (width + 6) / 4
                     for (i, title) in ["Minimum", "Maximum", "Mittelwert", "Messungen"].enumerated() {

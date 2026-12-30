@@ -1,61 +1,161 @@
 import Foundation
 import SwiftUI
 
-private struct AppData: Codable {
-    var children: [Child] = []
-    var entriesByChild: [String: [FeverEntry]] = [:]
+struct ProfileData: Codable, Equatable {
+    var child: Child
+    var illnesses: [Illness] = []
+    var events: [HealthEvent] = []
 }
 
-private struct LocalDataStore {
+struct AppData: Codable, Equatable {
+    static let currentVersion = 1
+    var schemaVersion = currentVersion
+    var profiles: [ProfileData] = []
+
+    func validate() throws {
+        guard schemaVersion == Self.currentVersion,
+              Set(profiles.map { $0.child.id }).count == profiles.count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        for profile in profiles {
+            let ids = Set(profile.illnesses.map(\.id))
+            guard ids.count == profile.illnesses.count,
+                  Set(profile.events.map(\.id)).count == profile.events.count,
+                  profile.events.allSatisfy({ $0.illnessID.map(ids.contains) ?? true }),
+                  profile.illnesses.allSatisfy({ illness in
+                      !illness.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                      (illness.endedAt.map { $0 >= illness.startedAt } ?? true)
+                  }) else { throw CocoaError(.fileReadCorruptFile) }
+        }
+    }
+}
+
+// Read-only adapter for both unversioned formats. Never use form validation on historical values.
+private struct LegacyEntry: Decodable {
+    let id: UUID
+    let temp: Double?
+    let timestamp: Date
+    let site: MeasurementSite
+    let medType: MedType
+    let dose: String
+    let activeIngredient: String
+    let note: String
+    let wirkDurationHours: Int?
+
+    var event: HealthEvent {
+        HealthEvent(id: id, temp: temp, timestamp: timestamp, site: site, medType: medType,
+                    dose: dose, activeIngredient: activeIngredient, note: note,
+                    wirkDurationHours: wirkDurationHours)
+    }
+}
+
+struct LocalDataStore {
     let url: URL
+
+    var backupURL: URL { url.appendingPathExtension("pre-v1") }
 
     func load(initialize: Bool) throws -> AppData {
         let bytes: Data
         do {
             bytes = try Data(contentsOf: url)
         } catch CocoaError.fileReadNoSuchFile {
-            guard initialize else { throw CocoaError(.fileReadNoSuchFile) }
-            let initial = AppData(children: [Child(id: "child-1", name: "Kind", emoji: "👶🏻")])
+            guard initialize, !FileManager.default.fileExists(atPath: backupURL.path) else {
+                throw CocoaError(.fileReadNoSuchFile)
+            }
+            let child = Child(id: "child-1", name: "Kind", emoji: "👶🏻")
+            let initial = AppData(profiles: [ProfileData(child: child)])
             try write(initial)
             return initial
         }
 
-        guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any],
-              object["schemaVersion"] == nil else { throw CocoaError(.fileReadCorruptFile) }
-        let decoder = JSONDecoder()
-        var data: AppData
-        if object["children"] != nil || object["entriesByChild"] != nil {
-            guard Set(object.keys).isSubset(of: ["children", "entriesByChild"]) else {
-                throw CocoaError(.fileReadCorruptFile)
-            }
-            // Older containers may omit the profile list, but must contain the entries.
-            if object["children"] == nil {
-                struct EntriesOnly: Decodable { let entriesByChild: [String: [FeverEntry]] }
-                data = AppData(entriesByChild: try decoder.decode(EntriesOnly.self, from: bytes).entriesByChild)
-            } else {
-                data = try decoder.decode(AppData.self, from: bytes)
-            }
-        } else {
-            data = AppData(entriesByChild: try decoder.decode([String: [FeverEntry]].self, from: bytes))
-        }
-
-        let ids = Set(data.children.map(\.id))
-        guard ids.count == data.children.count,
-              data.entriesByChild.values.allSatisfy({ Set($0.map(\.id)).count == $0.count }) else {
+        guard let object = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] else {
             throw CocoaError(.fileReadCorruptFile)
         }
-        let missing = data.entriesByChild.keys.filter { !ids.contains($0) }.sorted()
-        if !missing.isEmpty {
-            for id in missing {
-                data.children.append(Child(id: id, name: "Kind \(data.children.count + 1)", emoji: "👶🏻"))
+        if object["schemaVersion"] != nil {
+            guard Set(object.keys) == ["schemaVersion", "profiles"] else {
+                throw CocoaError(.fileReadCorruptFile)
             }
-            try write(data)
+            let data = try JSONDecoder().decode(AppData.self, from: bytes)
+            try data.validate()
+            return data
         }
-        return data
+        let migrated = try migrate(bytes, object: object)
+        try migrated.validate()
+        try installMigration(migrated, original: bytes)
+        return migrated
+    }
+
+    private func migrate(_ bytes: Data, object: [String: Any]) throws -> AppData {
+        let keys = Set(object.keys)
+        // Codable ignores unknown fields. Reject unsupported legacy extensions before replacement.
+        let fields: Set<String> = ["id", "timestamp", "temp", "site", "medType", "dose",
+                                   "activeIngredient", "note", "wirkDurationHours"]
+        let groups = object["entriesByChild"] as? [String: Any] ?? object
+        for case let entries as [[String: Any]] in groups.values {
+            guard entries.allSatisfy({ fields.isSuperset(of: $0.keys) }) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+        }
+        if let children = object["children"] as? [[String: Any]],
+           !children.allSatisfy({ Set($0.keys).isSubset(of: ["id", "name", "emoji", "createdAt"]) }) {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        struct LegacyContainer: Decodable {
+            let children: [Child]?
+            let entriesByChild: [String: [LegacyEntry]]
+        }
+        let decoder = JSONDecoder()
+        let legacy: LegacyContainer
+        if keys.contains("children") || keys.contains("entriesByChild") {
+            guard keys.isSubset(of: ["children", "entriesByChild"]) else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            legacy = try decoder.decode(LegacyContainer.self, from: bytes)
+            if keys.contains("children") && legacy.children == nil { throw CocoaError(.fileReadCorruptFile) }
+        } else {
+            let entries = try decoder.decode([String: [LegacyEntry]].self, from: bytes)
+            legacy = LegacyContainer(children: nil, entriesByChild: entries)
+        }
+        var children = legacy.children ?? []
+        let ids = Set(children.map(\.id))
+        for id in legacy.entriesByChild.keys.sorted() where !ids.contains(id) {
+            children.append(Child(id: id, name: "Kind \(children.count + 1)", emoji: "👶🏻"))
+        }
+        return AppData(profiles: children.map { child in
+            ProfileData(child: child, events: (legacy.entriesByChild[child.id] ?? []).map(\.event))
+        })
+    }
+
+    private func installMigration(_ data: AppData, original: Data) throws {
+        let manager = FileManager.default
+        var backup = backupURL
+        if !manager.fileExists(atPath: backup.path) {
+            try original.write(to: backup, options: [.atomic, .completeFileProtection])
+        }
+        // A retry may reuse a verified backup, but must never overwrite a different one.
+        guard try Data(contentsOf: backup) == original else { throw CocoaError(.fileWriteFileExists) }
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try backup.setResourceValues(values)
+
+        let staged = url.appendingPathExtension("migrating")
+        try write(data, to: staged)
+        defer { try? manager.removeItem(at: staged) }
+        let verified = try JSONDecoder().decode(AppData.self, from: Data(contentsOf: staged))
+        guard verified == data, try Data(contentsOf: url) == original else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        // Same-directory rename replaces the original atomically after verification.
+        guard rename(staged.path, url.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     func write(_ data: AppData) throws {
-        try JSONEncoder().encode(data).write(to: url, options: .atomic)
+        try data.validate()
+        try write(data, to: url)
+    }
+
+    private func write(_ data: AppData, to destination: URL) throws {
+        try JSONEncoder().encode(data).write(to: destination, options: [.atomic, .completeFileProtection])
     }
 }
 
@@ -67,15 +167,17 @@ final class FeverStore: ObservableObject {
     @Published private var data = AppData()
     @Published private(set) var loadFailed = false
     @Published private(set) var activeChildId: String?
-    var children: [Child] { data.children }
-    var entriesByChild: [String: [FeverEntry]] { data.entriesByChild }
+    var children: [Child] { data.profiles.map(\.child) }
+    var activeIllnesses: [Illness] {
+        data.profiles.first { $0.child.id == activeChildId }?.illnesses ?? []
+    }
     /// Standard-Wirkzeit für Zäpfchen (6 bis 8 Stunden).
     @Published var wirkDefault: Int = 8
     @Published var healthKitEnabled: Bool = false
 
     private let storage: LocalDataStore
     private let prefs: UserDefaults
-    private let updateNotification: ([FeverEntry]) -> Void
+    private let updateNotification: ([HealthEvent]) -> Void
     private let exportTemperature: (Double, Date) -> Void
 
     convenience init() {
@@ -89,7 +191,7 @@ final class FeverStore: ObservableObject {
     }
 
     init(fileURL: URL, prefs: UserDefaults,
-         updateNotification: @escaping ([FeverEntry]) -> Void,
+         updateNotification: @escaping ([HealthEvent]) -> Void,
          exportTemperature: @escaping (Double, Date) -> Void) {
         storage = LocalDataStore(url: fileURL)
         self.prefs = prefs
@@ -137,11 +239,11 @@ final class FeverStore: ObservableObject {
         children.first { $0.id == activeChildId }
     }
 
-    func entries(for childId: String) -> [FeverEntry] {
-        entriesByChild[childId] ?? []
+    func entries(for childId: String) -> [HealthEvent] {
+        data.profiles.first { $0.child.id == childId }?.events ?? []
     }
 
-    var activeEntries: [FeverEntry] {
+    var activeEntries: [HealthEvent] {
         guard let id = activeChildId else { return [] }
         return entries(for: id)
     }
@@ -162,7 +264,7 @@ final class FeverStore: ObservableObject {
             emoji: emoji,
             createdAt: Date()
         )
-        try commit { $0.children.append(child) }
+        try commit { $0.profiles.append(ProfileData(child: child)) }
         if activeChildId == nil {
             activeChildId = child.id
             prefs.set(child.id, forKey: "activeChildId")
@@ -173,13 +275,12 @@ final class FeverStore: ObservableObject {
         guard let idx = children.firstIndex(where: { $0.id == child.id }) else {
             throw CocoaError(.fileNoSuchFile)
         }
-        try commit { $0.children[idx] = child }
+        try commit { $0.profiles[idx].child = child }
     }
 
     func deleteChild(id: String) throws {
         try commit {
-            $0.children.removeAll { $0.id == id }
-            $0.entriesByChild[id] = nil
+            $0.profiles.removeAll { $0.child.id == id }
         }
         if activeChildId == id {
             activeChildId = children.first?.id
@@ -192,37 +293,46 @@ final class FeverStore: ObservableObject {
 
     @Published private(set) var saveConfirmation: UUID?
 
-    func save(_ entry: FeverEntry, editing: Bool) throws {
-        guard let id = activeChildId else { throw CocoaError(.fileNoSuchFile) }
-        try commit { candidate in
+    private func changeEvents(_ change: (inout [HealthEvent]) throws -> Void) throws {
+        guard let index = data.profiles.firstIndex(where: { $0.child.id == activeChildId }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        try commit { try change(&$0.profiles[index].events) }
+    }
+
+    func save(_ entry: HealthEvent, editing: Bool) throws {
+        try changeEvents { events in
+            var saved = entry
+            let now = Date()
+            saved.updatedAt = now
             if editing {
-                guard let index = candidate.entriesByChild[id]?.firstIndex(where: { $0.id == entry.id }) else {
+                guard let index = events.firstIndex(where: { $0.id == entry.id }) else {
                     throw CocoaError(.fileNoSuchFile)
                 }
-                candidate.entriesByChild[id]?[index] = entry
+                saved.createdAt = events[index].createdAt
+                events[index] = saved
             } else {
-                guard !entries(for: id).contains(where: { $0.id == entry.id }) else {
+                guard !events.contains(where: { $0.id == entry.id }) else {
                     throw CocoaError(.fileWriteFileExists)
                 }
-                candidate.entriesByChild[id, default: []].insert(entry, at: 0)
+                saved.createdAt = now
+                events.insert(saved, at: 0)
             }
         }
         saveConfirmation = UUID()
         refreshNotification()
-        if !editing, healthKitEnabled, let t = entry.temp {
+        if !editing, healthKitEnabled, let t = entry.temperature.value {
             exportTemperature(t, entry.timestamp)
         }
     }
 
     func delete(ids: Set<UUID>) throws {
-        guard let id = activeChildId else { throw CocoaError(.fileNoSuchFile) }
-        try commit { $0.entriesByChild[id]?.removeAll { ids.contains($0.id) } }
+        try changeEvents { $0.removeAll { ids.contains($0.id) } }
         refreshNotification()
     }
 
     func clearActiveChild() throws {
-        guard let id = activeChildId else { throw CocoaError(.fileNoSuchFile) }
-        try commit { $0.entriesByChild[id] = [] }
+        try changeEvents { $0.removeAll() }
         refreshNotification()
     }
 
@@ -238,14 +348,14 @@ final class FeverStore: ObservableObject {
 
     // MARK: - Statistik
 
-    func filteredEntries(hours: Int?, now: Date = .now) -> [FeverEntry] {
+    func filteredEntries(hours: Int?, now: Date = .now) -> [HealthEvent] {
         let entries = activeEntries
         guard let hours else { return entries }
         let cutoff = now.addingTimeInterval(-Double(hours) * 3600)
         return entries.filter { $0.timestamp >= cutoff && $0.timestamp <= now }
     }
 
-    static func stats(for entries: [FeverEntry]) -> (count: Int, min: Double?, max: Double?, avg: Double?) {
+    static func stats(for entries: [HealthEvent]) -> (count: Int, min: Double?, max: Double?, avg: Double?) {
         let temps = entries.compactMap(\.measuredTemperature)
         let avg = temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count)
         return (temps.count, temps.min(), temps.max(), avg)

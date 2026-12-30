@@ -25,9 +25,9 @@ struct VerlaufView: View {
 
     var scrollRequest = 0
     @Binding var range: Range
-    let filtered: [FeverEntry]
+    let filtered: [HealthEvent]
     @State private var storageFailed = false
-    @State private var editing: FeverEntry?
+    @State private var editing: HealthEvent?
     var body: some View {
         ScrollViewReader { proxy in
             history(filtered)
@@ -36,8 +36,8 @@ struct VerlaufView: View {
         }
     }
 
-    private func history(_ filtered: [FeverEntry]) -> some View {
-        let medication = filtered.first { $0.medType != .keine }
+    private func history(_ filtered: [HealthEvent]) -> some View {
+        let medication = filtered.first { $0.medication.type != .keine }
         return List {
             if let med = medication {
                 Section {
@@ -95,14 +95,14 @@ struct VerlaufView: View {
 
     // MARK: - Statistik
 
-    private func statsRow(_ filtered: [FeverEntry]) -> some View {
+    private func statsRow(_ filtered: [HealthEvent]) -> some View {
         let s = FeverStore.stats(for: filtered)
         return HStack {
             stat(value: String(s.count), label: "Messungen")
             Spacer()
-            stat(value: s.max.map { FeverEntry.number($0) } ?? "—", label: "Höchst °C")
+            stat(value: s.max.map { HealthEvent.number($0) } ?? "—", label: "Höchst °C")
             Spacer()
-            stat(value: s.avg.map { FeverEntry.number($0) } ?? "—", label: "Ø Temp °C")
+            stat(value: s.avg.map { HealthEvent.number($0) } ?? "—", label: "Ø Temp °C")
         }
         .frame(maxWidth: .infinity)
     }
@@ -121,7 +121,7 @@ struct VerlaufView: View {
 
 struct HistoryActions: ToolbarContent {
     @EnvironmentObject private var store: FeverStore
-    let filtered: [FeverEntry]
+    let filtered: [HealthEvent]
     let range: VerlaufView.Range
 
     private struct SharedPDF: Identifiable {
@@ -178,7 +178,7 @@ struct HistoryActions: ToolbarContent {
 
     // MARK: - PDF
 
-    private func exportPDF(_ entries: [FeverEntry]) {
+    private func exportPDF(_ entries: [HealthEvent]) {
         guard let child = store.activeChild else { return }
         guard !entries.isEmpty else { return }
         do {
@@ -194,7 +194,7 @@ struct HistoryActions: ToolbarContent {
 
 struct EntryRow: View {
 
-    let entry: FeverEntry
+    let entry: HealthEvent
 
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
@@ -217,18 +217,18 @@ struct EntryRow: View {
             HStack(spacing: AppSpacing.standard) {
                 if entry.hasInvalidTemperature {
                     Text("Ungültiger Messwert").font(.caption.bold())
-                } else if entry.temp != nil {
+                } else if entry.temperature.value != nil {
                     badge
                 }
-                if entry.medType != .keine {
-                    chip(icon: "pills", text: entry.medType.rawValue + " · " + entry.dose + " · " + entry.activeIngredient)
+                if entry.medication.type != .keine {
+                    chip(icon: "pills", text: entry.medication.type.rawValue + " · " + entry.medication.dose + " · " + entry.medication.activeIngredient)
                 }
                 if !entry.note.isEmpty {
                     chip(icon: "note.text", text: "Notiz")
                 }
             }
-            if entry.temp != nil {
-                Text(entry.site.rawValue)
+            if entry.temperature.value != nil {
+                Text(entry.temperature.site.rawValue)
                     .font(.caption)
                     .foregroundColor(.secondary)
             }

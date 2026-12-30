@@ -3,7 +3,7 @@ import SwiftUI
 /// Banner mit Live-Countdown der Wirkzeit des letzten Fiebermittels.
 struct WirkzeitBanner: View {
 
-    let entry: FeverEntry
+    let entry: HealthEvent
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 30)) { timeline in
@@ -14,7 +14,7 @@ struct WirkzeitBanner: View {
 
             VStack(alignment: .leading, spacing: AppSpacing.standard) {
                 HStack {
-                    Label("Wirkzeit · " + entry.medType.rawValue, systemImage: "pills")
+                    Label("Wirkzeit · " + entry.medication.type.rawValue, systemImage: "pills")
                         .font(.subheadline.bold())
                     Spacer()
                     if left <= 0 {
@@ -28,7 +28,7 @@ struct WirkzeitBanner: View {
                     }
                 }
 
-                Text(entry.dose + " · " + entry.activeIngredient)
+                Text(entry.medication.dose + " · " + entry.medication.activeIngredient)
                     .font(.caption)
                     .foregroundColor(.secondary)
 
