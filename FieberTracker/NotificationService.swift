@@ -7,7 +7,7 @@ final class NotificationService {
 
     static let shared = NotificationService()
     private let center = UNUserNotificationCenter.current()
-    private let identifier = "wirkzeit-end"
+    private static let identifier = "wirkzeit-end"
 
     private init() {}
 
@@ -16,13 +16,19 @@ final class NotificationService {
     }
 
     func updateWirkzeitNotification(for entries: [FeverEntry]) {
-        center.removePendingNotificationRequests(withIdentifiers: [identifier])
+        center.removePendingNotificationRequests(withIdentifiers: [Self.identifier])
 
+        if let request = Self.request(for: entries, now: Date()) {
+            center.add(request)
+        }
+    }
+
+    static func request(for entries: [FeverEntry], now: Date) -> UNNotificationRequest? {
         let latest = entries
             .filter { $0.medType != .keine }
             .max { $0.timestamp < $1.timestamp }
 
-        guard let latest, let end = latest.wirkEndDate, end > Date() else { return }
+        guard let latest, let end = latest.wirkEndDate, end > now else { return nil }
 
         let content = UNMutableNotificationContent()
         content.title = "Wirkzeit abgelaufen"
@@ -31,6 +37,6 @@ final class NotificationService {
 
         let comps = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: end)
         let trigger = UNCalendarNotificationTrigger(dateMatching: comps, repeats: false)
-        center.add(UNNotificationRequest(identifier: identifier, content: content, trigger: trigger))
+        return UNNotificationRequest(identifier: identifier, content: content, trigger: trigger)
     }
 }

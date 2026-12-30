@@ -21,11 +21,27 @@ final class FeverStore: ObservableObject {
     @Published var healthKitEnabled: Bool = false
 
     private let fileURL: URL
-    private let prefs = UserDefaults.standard
+    private let prefs: UserDefaults
+    private let updateNotification: ([FeverEntry]) -> Void
+    private let exportTemperature: (Double, Date) -> Void
 
-    init() {
+    convenience init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        fileURL = dir.appendingPathComponent("fieber-tracker-data.json")
+        self.init(
+            fileURL: dir.appendingPathComponent("fieber-tracker-data.json"),
+            prefs: .standard,
+            updateNotification: { NotificationService.shared.updateWirkzeitNotification(for: $0) },
+            exportTemperature: { HealthKitService.shared.saveTemperature($0, at: $1) }
+        )
+    }
+
+    init(fileURL: URL, prefs: UserDefaults,
+         updateNotification: @escaping ([FeverEntry]) -> Void,
+         exportTemperature: @escaping (Double, Date) -> Void) {
+        self.fileURL = fileURL
+        self.prefs = prefs
+        self.updateNotification = updateNotification
+        self.exportTemperature = exportTemperature
 
         wirkDefault = (6...8).contains(prefs.integer(forKey: "wirkDefault"))
             ? prefs.integer(forKey: "wirkDefault") : 8
@@ -129,7 +145,7 @@ final class FeverStore: ObservableObject {
         saveConfirmation = UUID()
         refreshNotification()
         if !editing, healthKitEnabled, let t = entry.temp {
-            HealthKitService.shared.saveTemperature(t, at: entry.timestamp)
+            exportTemperature(t, entry.timestamp)
         }
     }
 
@@ -223,6 +239,6 @@ final class FeverStore: ObservableObject {
     }
 
     private func refreshNotification() {
-        NotificationService.shared.updateWirkzeitNotification(for: activeEntries)
+        updateNotification(activeEntries)
     }
 }

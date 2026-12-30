@@ -1,5 +1,17 @@
 import SwiftUI
 
+enum Appearance: String {
+    case system, light, dark
+
+    var scheme: ColorScheme? {
+        switch self {
+        case .system: return nil
+        case .light: return .light
+        case .dark: return .dark
+        }
+    }
+}
+
 struct SettingsView: View {
 
     @EnvironmentObject private var store: FeverStore

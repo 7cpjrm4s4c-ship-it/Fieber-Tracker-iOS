@@ -31,3 +31,26 @@ targets:
         NSHealthShareUsageDescription: "Der Zugriff auf Gesundheitsdaten ist nicht erforderlich. Die App schreibt Fiebermessungen nur in HealthKit."
         NSHealthUpdateUsageDescription: "Die App schreibt Fiebermessungen in HealthKit, wenn Sie den Export in den Einstellungen aktivieren."
         ITSAppUsesNonExemptEncryption: false
+
+  FieberTrackerTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: FieberTrackerTests
+      # Hostless tests compile the same sources without starting the app.
+      - path: FieberTracker
+        includes: ["**/*.swift"]
+        excludes: ["FieberTrackerApp.swift"]
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TARGETED_DEVICE_FAMILY: "1"
+
+schemes:
+  FieberTracker:
+    build:
+      targets:
+        FieberTracker: all
+        FieberTrackerTests: [test]
+    test:
+      targets: [FieberTrackerTests]
