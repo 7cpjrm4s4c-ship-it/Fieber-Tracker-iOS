@@ -34,6 +34,7 @@ struct ContentView: View {
     @State private var tab: Area = .fever
     @State private var range: VerlaufView.Range = .all
     @State private var feverScroll = 0
+    @State private var illnessScroll = 0
     @State private var historyScroll = 0
     @State private var draft = EntryDraft(childID: nil)
     @State private var pendingChild: Child?
@@ -45,7 +46,7 @@ struct ContentView: View {
                 switch next {
                 case .fever: feverScroll += 1
                 case .history: historyScroll += 1
-                case .illness: break
+                case .illness: illnessScroll += 1
                 }
             }
             tab = next
@@ -74,9 +75,10 @@ struct ContentView: View {
                             ErfassungView(draft: draft, scrollRequest: feverScroll)
                         }
                         Tab("Krankheit", systemImage: "cross.case", value: Area.illness) {
-                            ContentUnavailableView("Krankheit", systemImage: "cross.case",
-                                description: Text("Dieser Bereich ist noch nicht verfügbar."))
-                                .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
+                            if let child = store.activeChild {
+                                IllnessView(childID: child.id, scrollRequest: illnessScroll)
+                                    .id(child.id)
+                            }
                         }
                         Tab("Verlauf", systemImage: "chart.line.uptrend.xyaxis", value: Area.history) {
                             VerlaufView(scrollRequest: historyScroll, range: $range, filtered: filtered)

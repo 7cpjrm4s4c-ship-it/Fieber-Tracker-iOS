@@ -289,6 +289,44 @@ final class FeverStore: ObservableObject {
         refreshNotification()
     }
 
+    // MARK: - Erkrankungen
+
+    func saveIllness(_ illness: Illness, childID: String, editing: Bool) throws {
+        guard activeChildId == childID,
+              let index = children.firstIndex(where: { $0.id == childID }) else {
+            throw CocoaError(.fileNoSuchFile)
+        }
+        var saved = illness
+        saved.title = illness.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        saved.updatedAt = Date()
+        try commit { data in
+            let existing = data.profiles[index].illnesses.firstIndex { $0.id == saved.id }
+            if editing {
+                guard let existing else { throw CocoaError(.fileNoSuchFile) }
+                data.profiles[index].illnesses[existing] = saved
+            } else {
+                guard existing == nil else { throw CocoaError(.fileWriteFileExists) }
+                data.profiles[index].illnesses.append(saved)
+            }
+        }
+        saveConfirmation = UUID()
+    }
+
+    func deleteIllness(id: UUID, childID: String) throws {
+        guard childID == activeChildId, let index = children.firstIndex(where: { $0.id == childID }),
+              activeIllnesses.contains(where: { $0.id == id }) else { throw CocoaError(.fileNoSuchFile) }
+        try commit { data in
+            var profile = data.profiles[index]
+            profile.illnesses.removeAll { $0.id == id }
+            let now = Date()
+            for i in profile.events.indices where profile.events[i].illnessID == id {
+                profile.events[i].illnessID = nil
+                profile.events[i].updatedAt = now
+            }
+            data.profiles[index] = profile
+        }
+    }
+
     // MARK: - Mutationen der Einträge
 
     @Published private(set) var saveConfirmation: UUID?

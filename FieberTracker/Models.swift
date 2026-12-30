@@ -128,6 +128,14 @@ struct HealthEvent: Identifiable, Codable, Equatable {
         self.note = note
     }
 
+    var hasIllnessDetails: Bool {
+        !symptoms.isEmpty || wellbeing != nil || doctorVisit != nil
+    }
+
+    var hasMeasurementOrMedication: Bool {
+        temperature.value != nil || medication.type != .keine
+    }
+
     static func number(_ value: Double) -> String {
         value.formatted(.number.locale(Locale(identifier: "de_DE")).precision(.fractionLength(1)))
     }

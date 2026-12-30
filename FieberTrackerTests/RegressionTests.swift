@@ -547,3 +547,112 @@ extension RegressionTests {
         #expect(try Data(contentsOf: LocalDataStore(url: fixture.file).backupURL) == original)
     }
 }
+
+extension RegressionTests {
+    private func testIllness() -> Illness {
+        Illness(id: UUID(), title: "Testepisode", startedAt: now, createdAt: now, updatedAt: now)
+    }
+
+    @Test func illnessLifecycle() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let id = try #require(store.activeChildId)
+        var illness = testIllness()
+        try store.saveIllness(illness, childID: id, editing: false)
+        try store.saveIllness(testIllness(), childID: id, editing: false)
+        #expect(store.activeIllnesses.count == 2)
+        illness.endedAt = now.addingTimeInterval(3600)
+        illness.note = "Testnotiz"
+        try store.saveIllness(illness, childID: id, editing: true)
+        let saved = try #require(fixture.load().activeIllnesses.first)
+        #expect(saved.endedAt == illness.endedAt && saved.note == illness.note)
+        illness.endedAt = nil
+        try store.saveIllness(illness, childID: id, editing: true)
+        let reopened = try #require(fixture.load().activeIllnesses.first)
+        #expect(reopened.id == illness.id && reopened.endedAt == nil && reopened.createdAt == now)
+        #expect(store.activeEntries.isEmpty)
+    }
+
+    @Test func illnessValidationAndProfileGuard() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let id = try #require(store.activeChildId)
+        var illness = testIllness()
+        illness.title = "  "
+        #expect(throws: CocoaError.self) { try store.saveIllness(illness, childID: id, editing: false) }
+        illness.title = "Test"
+        illness.endedAt = now.addingTimeInterval(-60)
+        #expect(throws: CocoaError.self) { try store.saveIllness(illness, childID: id, editing: false) }
+        #expect(store.activeIllnesses.isEmpty && store.saveConfirmation == nil)
+        illness.endedAt = nil
+        try store.saveIllness(illness, childID: id, editing: false)
+        try store.addChild(name: "Test B", emoji: "B")
+        store.select(try #require(store.children.last?.id))
+        #expect(throws: CocoaError.self) { try store.saveIllness(illness, childID: id, editing: true) }
+        #expect(throws: CocoaError.self) { try store.deleteIllness(id: illness.id, childID: id) }
+        #expect(store.activeIllnesses.isEmpty)
+        store.select(id)
+        #expect(store.activeIllnesses.first?.id == illness.id)
+    }
+
+    @Test func observationsWithoutTemperature() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        store.setHealthKitEnabled(true)
+        let draft = EntryDraft(childID: store.activeChildId, illnessForm: true)
+        draft.entry.note = " "
+        draft.entry.symptoms = ["  "]
+        #expect(throws: (any Error).self) { try draft.save(in: store) }
+        draft.entry.symptoms = [" Test A ", "", "Test B"]
+        draft.entry.wellbeing = " Testzustand "
+        draft.entry.doctorVisit = "Testtermin"
+        try draft.save(in: store)
+        let event = try #require(fixture.load().activeEntries.first)
+        #expect(event.symptoms == ["Test A", "Test B"] && event.wellbeing == "Testzustand")
+        #expect(event.doctorVisit == "Testtermin" && event.illnessID == nil)
+        #expect(!event.hasMeasurementOrMedication && fixture.exports.isEmpty)
+        #expect(FeverStore.stats(for: store.activeEntries).count == 0)
+        #expect(NotificationService.request(for: store.activeEntries, now: now) == nil)
+    }
+
+    @Test func illnessMedicationRemainsSingleWhenUnlinked() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let child = try #require(store.activeChildId)
+        let illness = testIllness()
+        try store.saveIllness(illness, childID: child, editing: false)
+        let draft = EntryDraft(childID: child, illnessForm: true)
+        draft.entry.illnessID = illness.id
+        draft.entry.timestamp = now
+        draft.entry.medication = MedicationAdministration(type: .saft, dose: "Test", activeIngredient: "Probe")
+        try draft.save(in: store)
+        let event = try #require(store.activeEntries.first)
+        #expect(throws: CocoaError.self) { try draft.save(in: store) }
+        let edit = EntryDraft(childID: child, entry: event)
+        edit.entry.note = "Bearbeitet"
+        try edit.save(in: store)
+        #expect(store.activeEntries.count == 1 && store.activeEntries.first?.illnessID == illness.id)
+        try store.deleteIllness(id: illness.id, childID: child)
+        let loaded = fixture.load()
+        #expect(loaded.activeIllnesses.isEmpty && loaded.activeEntries.count == 1)
+        let remaining = try #require(loaded.activeEntries.first)
+        #expect(remaining.id == event.id && remaining.illnessID == nil && remaining.note == "Bearbeitet")
+        #expect(remaining.medication == event.medication && remaining.wirkEndDate == event.wirkEndDate)
+    }
+
+    @Test func failedIllnessDeletionKeepsLinks() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let child = try #require(store.activeChildId)
+        let illness = testIllness()
+        try store.saveIllness(illness, childID: child, editing: false)
+        var event = sample()
+        event.illnessID = illness.id
+        try store.save(event, editing: false)
+        let before = store.activeEntries
+        try FileManager.default.moveItem(at: fixture.file, to: fixture.directory.appendingPathComponent("saved"))
+        try FileManager.default.createDirectory(at: fixture.file, withIntermediateDirectories: false)
+        #expect(throws: CocoaError.self) { try store.deleteIllness(id: illness.id, childID: child) }
+        #expect(store.activeIllnesses.first?.id == illness.id && store.activeEntries == before)
+    }
+}

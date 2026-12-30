@@ -124,6 +124,10 @@ struct HistoryActions: ToolbarContent {
     let filtered: [HealthEvent]
     let range: VerlaufView.Range
 
+    private var reportEntries: [HealthEvent] {
+        filtered.filter(\.hasMeasurementOrMedication)
+    }
+
     private struct SharedPDF: Identifiable {
         let url: URL
 
@@ -138,11 +142,11 @@ struct HistoryActions: ToolbarContent {
     var body: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Button {
-                exportPDF(filtered)
+                exportPDF(reportEntries)
             } label: {
                 Label("PDF teilen", systemImage: "square.and.arrow.up")
             }
-            .disabled(filtered.isEmpty || sharedPDF != nil)
+            .disabled(reportEntries.isEmpty || sharedPDF != nil)
             .sheet(item: $sharedPDF) { pdf in
                 ShareSheet(url: pdf.url) { failed in
                     sharedPDF = nil
@@ -194,6 +198,7 @@ struct HistoryActions: ToolbarContent {
 
 struct EntryRow: View {
 
+    @EnvironmentObject private var store: FeverStore
     let entry: HealthEvent
 
     private static let formatter: DateFormatter = {
@@ -207,7 +212,7 @@ struct EntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.standard) {
             HStack {
-                Text(entry.temperatureText)
+                Text(entry.hasMeasurementOrMedication ? entry.temperatureText : String(localized: "Beobachtung"))
                     .font(.title3.bold())
                 Spacer()
                 Text(Self.formatter.string(from: entry.timestamp))
@@ -227,6 +232,13 @@ struct EntryRow: View {
                     chip(icon: "note.text", text: "Notiz")
                 }
             }
+            if let id = entry.illnessID, let illness = store.activeIllnesses.first(where: { $0.id == id }) {
+                Text(illness.title).font(.subheadline.bold())
+            }
+            if !entry.symptoms.isEmpty { Text(entry.symptoms.joined(separator: ", ")) }
+            if let wellbeing = entry.wellbeing { Text("Befinden: \(wellbeing)") }
+            if let visit = entry.doctorVisit { Text("Arztbesuch: \(visit)") }
+            if !entry.hasMeasurementOrMedication && !entry.note.isEmpty { Text(entry.note) }
             if entry.temperature.value != nil {
                 Text(entry.temperature.site.rawValue)
                     .font(.caption)
