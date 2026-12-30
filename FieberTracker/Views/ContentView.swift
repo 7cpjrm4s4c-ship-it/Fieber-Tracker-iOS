@@ -7,6 +7,14 @@ enum AppSpacing {
 }
 
 extension View {
+    func storageAlert(_ presented: Binding<Bool>) -> some View {
+        alert("Änderung nicht gespeichert", isPresented: presented) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Die bisherigen Daten bleiben erhalten. Bitte prüfe den verfügbaren Speicherplatz und versuche es erneut.")
+        }
+    }
+
     func groupedContent(top: CGFloat = AppSpacing.standard) -> some View {
         self
             .listSectionSpacing(AppSpacing.standard)
@@ -48,7 +56,15 @@ struct ContentView: View {
         let filtered = store.filteredEntries(hours: range.hours).sorted { $0.timestamp > $1.timestamp }
         NavigationStack {
             VStack(spacing: 0) {
-                if store.activeChild != nil {
+                if store.loadFailed {
+                    ContentUnavailableView {
+                        Label("Daten nicht verfügbar", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text("Die Daten konnten nicht geladen oder vorbereitet werden. Änderungen sind zum Schutz deiner Daten gesperrt.")
+                    } actions: {
+                        Button("Erneut versuchen") { store.retryLoading() }
+                    }
+                } else if store.activeChild != nil {
                     childSelector
                         .padding(.horizontal)
                         .padding(.vertical, AppSpacing.standard)
@@ -135,6 +151,7 @@ struct ContentView: View {
                     } label: {
                         Label("Einstellungen", systemImage: "gearshape")
                     }
+                    .disabled(store.loadFailed)
                 }
             }
         }

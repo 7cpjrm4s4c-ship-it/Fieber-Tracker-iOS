@@ -26,10 +26,12 @@ struct VerlaufView: View {
     var scrollRequest = 0
     @Binding var range: Range
     let filtered: [FeverEntry]
+    @State private var storageFailed = false
     @State private var editing: FeverEntry?
     var body: some View {
         ScrollViewReader { proxy in
             history(filtered)
+                .storageAlert($storageFailed)
                 .onChange(of: scrollRequest) { proxy.scrollTo("historyTop", anchor: .top) }
         }
     }
@@ -73,9 +75,9 @@ struct VerlaufView: View {
                         .onTapGesture { editing = entry }
                 }
                 .onDelete { indexSet in
-                    for index in indexSet where index < filtered.count {
-                        store.delete(id: filtered[index].id)
-                    }
+                    let ids = Set(indexSet.compactMap { filtered.indices.contains($0) ? filtered[$0].id : nil })
+                    do { try store.delete(ids: ids) }
+                    catch { storageFailed = true }
                 }
             } header: {
                 Text(String(filtered.count) + (filtered.count == 1 ? " Eintrag" : " Einträge"))
@@ -130,6 +132,7 @@ struct HistoryActions: ToolbarContent {
 
     @State private var sharedPDF: SharedPDF?
     @State private var exportFailed = false
+    @State private var storageFailed = false
     @State private var confirmClear = false
 
     var body: some ToolbarContent {
@@ -158,13 +161,15 @@ struct HistoryActions: ToolbarContent {
             } label: {
                 Label("Alle Einträge löschen", systemImage: "trash")
             }
+            .storageAlert($storageFailed)
             .confirmationDialog(
                 "Alle Einträge von " + (store.activeChild?.name ?? "dem ausgewählten Kind") + " löschen?",
                 isPresented: $confirmClear,
                 titleVisibility: .visible
             ) {
                 Button("Löschen", role: .destructive) {
-                    store.clearActiveChild()
+                    do { try store.clearActiveChild() }
+                    catch { storageFailed = true }
                 }
                 Button("Abbrechen", role: .cancel) {}
             }

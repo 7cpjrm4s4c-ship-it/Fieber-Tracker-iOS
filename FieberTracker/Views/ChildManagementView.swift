@@ -4,6 +4,7 @@ import SwiftUI
 struct ChildManagementView: View {
 
     @EnvironmentObject private var store: FeverStore
+    @State private var storageFailed = false
 
     @Environment(EntryDraft.self) private var draft
     @State private var blockedDeletion = false
@@ -55,6 +56,7 @@ struct ChildManagementView: View {
         .sheet(item: $editing) { child in
             ChildFormView(child: child)
         }
+        .storageAlert($storageFailed)
         .alert("Ungespeicherter Eintrag", isPresented: $blockedDeletion) {
             Button("OK", role: .cancel) {}
         } message: {
@@ -70,7 +72,8 @@ struct ChildManagementView: View {
         ) {
             Button("Löschen", role: .destructive) {
                 if let child = confirmDelete {
-                    store.deleteChild(id: child.id)
+                    do { try store.deleteChild(id: child.id) }
+                    catch { storageFailed = true }
                 }
                 confirmDelete = nil
             }
@@ -123,6 +126,7 @@ struct ChildManagementView: View {
 struct ChildFormView: View {
 
     @EnvironmentObject private var store: FeverStore
+    @State private var storageFailed = false
     @Environment(\.dismiss) private var dismiss
 
     /// nil = neues Kind anlegen.
@@ -179,6 +183,7 @@ struct ChildFormView: View {
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+            .storageAlert($storageFailed)
             .onAppear {
                 if let child {
                     name = child.name
@@ -191,14 +196,17 @@ struct ChildFormView: View {
     private func save() {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        if let child {
-            var updated = child
-            updated.name = trimmed
-            updated.emoji = emoji
-            store.updateChild(updated)
-        } else {
-            store.addChild(name: trimmed, emoji: emoji)
+        do {
+            if var updated = child {
+                updated.name = trimmed
+                updated.emoji = emoji
+                try store.updateChild(updated)
+            } else {
+                try store.addChild(name: trimmed, emoji: emoji)
+            }
+            dismiss()
+        } catch {
+            storageFailed = true
         }
-        dismiss()
     }
 }

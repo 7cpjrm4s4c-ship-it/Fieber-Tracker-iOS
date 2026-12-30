@@ -114,7 +114,7 @@ extension RegressionTests {
         let fixture = try Fixture()
         let store = fixture.load()
         let first = try #require(store.activeChildId)
-        store.addChild(name: "Test B", emoji: "B")
+        try store.addChild(name: "Test B", emoji: "B")
         let second = try #require(store.children.last?.id)
         #expect(first != second)
         var event = sample(38, medication: .saft)
@@ -132,14 +132,14 @@ extension RegressionTests {
         let reopened = fixture.load()
         #expect(reopened.activeChildId == second && reopened.activeEntries == [other])
         reopened.select(first)
-        reopened.delete(id: event.id)
+        try reopened.delete(ids: [event.id])
         #expect(fixture.load().activeEntries.isEmpty)
         #expect(fixture.load().entries(for: second) == [other])
         try draft.save(in: reopened)
         #expect(!draft.hasChanges && reopened.activeEntries.first?.temp == 37.5)
-        reopened.clearActiveChild()
+        try reopened.clearActiveChild()
         #expect(fixture.load().entries(for: second) == [other])
-        reopened.deleteChild(id: second)
+        try reopened.deleteChild(id: second)
         #expect(fixture.load().entriesByChild[second] == nil)
     }
 
@@ -184,7 +184,7 @@ extension RegressionTests {
         let expected = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: end)
         #expect(trigger.dateComponents == expected && !trigger.repeats)
         #expect(NotificationService.request(for: entries, now: end) == nil)
-        store.delete(id: med.id)
+        try store.delete(ids: [med.id])
         let after = try #require(fixture.notifications.last)
         #expect(NotificationService.request(for: after, now: now) == nil)
     }
@@ -230,5 +230,113 @@ extension RegressionTests {
             #expect(content.contains("Seite \(index + 1) / \(document.pageCount)"))
             #expect(content.contains("Verlaufsübersicht"))
         }
+    }
+}
+
+extension RegressionTests {
+    @Test(arguments: [
+        "", "{", "[]", #"{"children":[]}"#, #"{"entriesByChild":null}"#,
+        #"{"schemaVersion":99,"children":[],"entriesByChild":{}}"#,
+        #"{"children":[],"entriesByChild":{},"unknown":[]}"#,
+        #"{"test-a":[{"temp":37}]}"#
+    ])
+    func unreadableDataBlocksWrites(json: String) throws {
+        let fixture = try Fixture()
+        let bytes = Data(json.utf8)
+        try bytes.write(to: fixture.file)
+        let store = fixture.load()
+        #expect(store.loadFailed)
+        #expect(throws: CocoaError.self) { try store.addChild(name: "Test", emoji: "A") }
+        store.retryLoading()
+        #expect(store.loadFailed && store.children.isEmpty)
+        #expect(try Data(contentsOf: fixture.file) == bytes)
+        #expect(!fixture.prefs.bool(forKey: "didInitializeChildren"))
+        #expect(fixture.notifications.isEmpty && fixture.exports.isEmpty)
+    }
+
+    @Test func retryRead() throws {
+        let fixture = try Fixture()
+        let initial = fixture.load()
+        let entry = sample()
+        try initial.save(entry, editing: false)
+        let backup = fixture.directory.appendingPathComponent("saved")
+        try FileManager.default.moveItem(at: fixture.file, to: backup)
+        fixture.notifications.removeAll()
+        let store = fixture.load()
+        #expect(store.loadFailed && !FileManager.default.fileExists(atPath: fixture.file.path))
+        try FileManager.default.createDirectory(at: fixture.file, withIntermediateDirectories: false)
+        store.retryLoading()
+        #expect(store.loadFailed && fixture.notifications.isEmpty)
+        try FileManager.default.removeItem(at: fixture.file)
+        try FileManager.default.moveItem(at: backup, to: fixture.file)
+        store.retryLoading()
+        #expect(!store.loadFailed && store.activeEntries == [entry])
+        #expect(fixture.notifications == [[entry]])
+    }
+
+    @Test func validEmptyStoreStaysEmpty() throws {
+        let fixture = try Fixture()
+        let bytes = Data(#"{"children":[],"entriesByChild":{}}"#.utf8)
+        try bytes.write(to: fixture.file)
+        let store = fixture.load()
+        #expect(!store.loadFailed && store.activeChildId == nil && store.children.isEmpty)
+        #expect(try Data(contentsOf: fixture.file) == bytes)
+        try store.addChild(name: "Test", emoji: "A")
+        let id = try #require(store.activeChildId)
+        try store.deleteChild(id: id)
+        #expect(fixture.load().children.isEmpty)
+        #expect(fixture.prefs.string(forKey: "activeChildId") == nil)
+    }
+
+    @Test func writeFailuresAreAtomic() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        try store.addChild(name: "Test B", emoji: "B")
+        let child = try #require(store.children.last)
+        store.select(child.id)
+        let entry = sample(38, medication: .saft)
+        try store.save(entry, editing: false)
+        let confirmation = store.saveConfirmation
+        let profiles = store.children
+        let entries = store.entriesByChild
+        let backup = fixture.directory.appendingPathComponent("saved")
+        try FileManager.default.moveItem(at: fixture.file, to: backup)
+        try FileManager.default.createDirectory(at: fixture.file, withIntermediateDirectories: false)
+        fixture.notifications.removeAll()
+        var edited = child
+        edited.name = "Test C"
+        var changed = entry
+        changed.note = "Teständerung"
+        #expect(throws: CocoaError.self) { try store.updateChild(edited) }
+        #expect(throws: CocoaError.self) { try store.addChild(name: "Test D", emoji: "D") }
+        #expect(throws: CocoaError.self) { try store.save(changed, editing: true) }
+        #expect(throws: CocoaError.self) { try store.delete(ids: [entry.id]) }
+        #expect(throws: CocoaError.self) { try store.clearActiveChild() }
+        #expect(throws: CocoaError.self) { try store.deleteChild(id: child.id) }
+        #expect(store.children == profiles && store.entriesByChild == entries)
+        #expect(store.activeChildId == child.id && store.saveConfirmation == confirmation)
+        #expect(fixture.prefs.string(forKey: "activeChildId") == child.id)
+        #expect(fixture.notifications.isEmpty && fixture.exports.isEmpty)
+        try FileManager.default.removeItem(at: fixture.file)
+        try FileManager.default.moveItem(at: backup, to: fixture.file)
+        try store.updateChild(edited)
+        #expect(fixture.load().activeChild == edited)
+        #expect(fixture.load().activeEntries == [entry])
+    }
+
+    @Test func repeatedMedicationID() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let entry = sample(nil, medication: .saft)
+        try store.save(entry, editing: false)
+        let count = fixture.notifications.count
+        #expect(throws: CocoaError.self) { try store.save(entry, editing: false) }
+        #expect(fixture.notifications.count == count)
+        var other = entry
+        other.id = UUID()
+        try store.save(other, editing: false)
+        #expect(fixture.load().activeEntries == [other, entry])
+        try store.delete(ids: [entry.id, other.id])
+        #expect(fixture.load().activeEntries.isEmpty)
     }
 }
