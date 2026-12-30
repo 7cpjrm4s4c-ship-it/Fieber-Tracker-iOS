@@ -1,74 +1,88 @@
 import Charts
 import SwiftUI
 
-/// Temperaturdiagramm mit Fieber-Referenzlinie bei 38,5 °C (Swift Charts, iOS 16+).
 struct TempChart: View {
-
     let entries: [FeverEntry]
-
-    private var plotted: [FeverEntry] {
-        entries.filter { $0.temp != nil }.sorted { $0.timestamp < $1.timestamp }
-    }
+    var height: CGFloat = 180
 
     var body: some View {
-        if plotted.count < 2 {
-            Text("Mindestens 2 Messungen für den Graphen")
-                .font(.footnote)
-                .foregroundColor(.secondary)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 12)
-        } else {
-            Chart(plotted) { entry in
-                if let t = entry.temp {
-                    LineMark(
-                        x: .value("Zeit", entry.timestamp),
-                        y: .value("Temperatur", t)
-                    )
-                    .interpolationMethod(.catmullRom)
-                    .foregroundStyle(Color.red.gradient)
-
-                    PointMark(
-                        x: .value("Zeit", entry.timestamp),
-                        y: .value("Temperatur", t)
-                    )
-                    .foregroundStyle(color(for: t))
-                }
+        let points = entries.filter { $0.measuredTemperature != nil }.sorted { $0.timestamp < $1.timestamp }
+        if let first = points.first, let last = points.last {
+            let span = last.timestamp.timeIntervalSince(first.timestamp)
+            let padding = span == 0 ? 60 : span * 0.08
+            let times = first.timestamp.addingTimeInterval(-padding)...last.timestamp.addingTimeInterval(padding)
+            let temperatures = points.compactMap(\.measuredTemperature)
+            let lower = min(38.5, temperatures.min() ?? 38.5) - 0.4
+            let upper = max(38.5, temperatures.max() ?? 38.5) + 0.4
+            let ticks = span == 0 ? [first.timestamp] : (0...3).map {
+                first.timestamp.addingTimeInterval(span * Double($0) / 3)
             }
-            RuleMark(y: .value("Fieber", 38.5))
-                .foregroundStyle(Color.red.opacity(0.6))
-                .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            .chartYScale(domain: yDomain)
+
+            Chart {
+                ForEach(points) { entry in
+                    if let t = entry.measuredTemperature {
+                        LineMark(x: .value("Zeit", entry.timestamp), y: .value("Temperatur", t))
+                            .interpolationMethod(.linear)
+                            .foregroundStyle(Color.red.gradient)
+                        PointMark(x: .value("Zeit", entry.timestamp), y: .value("Temperatur", t))
+                            .foregroundStyle(entry.tempClass.color)
+                    }
+                }
+                RuleMark(y: .value("Fieber", 38.5))
+                    .foregroundStyle(Color.red.opacity(0.6))
+                    .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
+            }
+            .chartYScale(domain: lower...upper)
+            .chartXScale(domain: times)
             .chartYAxis {
-                AxisMarks(values: [36, 37, 37.5, 38, 38.5, 39, 40, 41]) { value in
+                AxisMarks(values: .automatic(desiredCount: 6)) { value in
                     AxisGridLine()
                     AxisValueLabel {
-                        if let v = value.as(Double.self) {
-                            Text(String(format: "%.1f", v))
+                        if let t = value.as(Double.self) {
+                            Text(verbatim: FeverEntry.number(t))
                         }
                     }
                 }
             }
             .chartXAxis {
-                AxisMarks(values: .automatic(desiredCount: 6)) { _ in
+                AxisMarks(values: ticks) { value in
                     AxisGridLine()
-                    AxisValueLabel(format: .dateTime.day().month())
+                    AxisValueLabel {
+                        if let date = value.as(Date.self) {
+                            VStack(spacing: 1) {
+                                Text(date, format: .dateTime.day(.twoDigits).month(.twoDigits))
+                                if span < 3 * 86400 {
+                                    if span > 0 && span < 180 {
+                                        Text(date, format: .dateTime.hour().minute().second())
+                                    } else {
+                                        Text(date, format: .dateTime.hour().minute())
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            .frame(height: 180)
-            .padding(.vertical, 4)
+            .environment(\.locale, Locale(identifier: "de_DE"))
+            .frame(height: height)
+            .padding(.vertical, AppSpacing.tight)
+        } else {
+            Text("Keine Temperaturmessungen im gewählten Zeitraum.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, AppSpacing.standard)
         }
     }
 
-    private var yDomain: ClosedRange<Double> {
-        let temps = plotted.compactMap { $0.temp }
-        let minT = max(35, (temps.min() ?? 36) - 0.5)
-        let maxT = min(42.5, (temps.max() ?? 38.5) + 0.5)
-        return minT...maxT
-    }
+}
 
-    private func color(for t: Double) -> Color {
-        if t >= 38.5 { return .red }
-        if t >= 37.5 { return .orange }
-        return .green
+extension TempClass {
+    var color: Color {
+        switch self {
+        case .normal: return .green
+        case .elevated: return .orange
+        case .fever: return .red
+        }
     }
 }

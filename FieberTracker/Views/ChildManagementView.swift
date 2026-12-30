@@ -5,6 +5,8 @@ struct ChildManagementView: View {
 
     @EnvironmentObject private var store: FeverStore
 
+    @Environment(EntryDraft.self) private var draft
+    @State private var blockedDeletion = false
     @State private var editing: Child?
     @State private var showAdd = false
     @State private var confirmDelete: Child?
@@ -19,7 +21,11 @@ struct ChildManagementView: View {
                 }
                 .swipeActions {
                     Button(role: .destructive) {
-                        confirmDelete = child
+                        if child.id == store.activeChildId && draft.hasChanges {
+                            blockedDeletion = true
+                        } else {
+                            confirmDelete = child
+                        }
                     } label: {
                         Label("Löschen", systemImage: "trash")
                     }
@@ -31,6 +37,7 @@ struct ChildManagementView: View {
                 }
             }
         }
+        .groupedContent()
         .navigationTitle("Kinder")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -47,6 +54,11 @@ struct ChildManagementView: View {
         }
         .sheet(item: $editing) { child in
             ChildFormView(child: child)
+        }
+        .alert("Ungespeicherter Eintrag", isPresented: $blockedDeletion) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Speichere den Eintrag zuerst oder wechsle das Profil und verwirf den Entwurf, bevor du dieses Kind löschst.")
         }
         .confirmationDialog(
             confirmDeleteText,
@@ -78,10 +90,10 @@ struct ChildManagementView: View {
     }
 
     private func row(for child: Child) -> some View {
-        HStack(spacing: 12) {
+        HStack(spacing: AppSpacing.standard) {
             Text(child.emoji)
                 .font(.system(size: 32))
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: AppSpacing.tight) {
                 Text(child.name)
                     .font(.headline)
                     .foregroundColor(.primary)
@@ -132,14 +144,14 @@ struct ChildFormView: View {
                 }
                 Section("Emoji") {
                     ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
+                        HStack(spacing: AppSpacing.standard) {
                             ForEach(ChildEmoji.options, id: \.self) { option in
                                 Button {
                                     emoji = option
                                 } label: {
                                     Text(option)
                                         .font(.system(size: 30))
-                                        .padding(8)
+                                        .padding(AppSpacing.standard)
                                         .background(
                                             emoji == option ? Color.accentColor.opacity(0.25) : Color.clear,
                                             in: Circle()
@@ -148,10 +160,11 @@ struct ChildFormView: View {
                                 .buttonStyle(.plain)
                             }
                         }
-                        .padding(.vertical, 4)
+                        .padding(.vertical, AppSpacing.tight)
                     }
                 }
             }
+            .groupedContent()
             .navigationTitle(child == nil ? "Kind hinzufügen" : "Kind bearbeiten")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

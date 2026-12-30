@@ -1,171 +1,216 @@
 import SwiftUI
 
+/// Transient form state shared by the tabs. Editing uses its own draft.
+@Observable
+final class EntryDraft {
+    var entry: FeverEntry
+    var tempText: String
+    var wirk: Int
+    let editing: Bool
+    private var original: FeverEntry
+    private var originalWirk: Int
+    let childID: String?
+
+    init(childID: String?, entry: FeverEntry? = nil, wirkDefault: Int = 8) {
+        self.childID = childID
+        editing = entry != nil
+        let initial = entry ?? FeverEntry(
+            temp: nil, timestamp: Date(), site: .rektal, medType: .keine,
+            dose: "—", activeIngredient: "Paracetamol", note: ""
+        )
+        original = initial
+        self.entry = initial
+        tempText = entry?.temp.map { String($0).replacingOccurrences(of: ".", with: ",") } ?? ""
+        let hours = entry?.wirkDurationHours ?? wirkDefault
+        originalWirk = hours
+        wirk = hours
+    }
+
+    var hasChanges: Bool {
+        !tempText.isEmpty || entry != original || wirk != originalWirk
+    }
+
+    @MainActor
+    func save(in store: FeverStore) throws {
+        guard let childID, childID == store.activeChildId else { throw CocoaError(.fileNoSuchFile) }
+        var draft = entry
+        draft.temp = try FeverEntry.validatedTemperature(tempText, medication: draft.medType)
+        if draft.medType == .keine {
+            draft.dose = "—"
+            draft.activeIngredient = "—"
+        }
+        draft.wirkDurationHours = draft.medType == .zaepfchen ? wirk : nil
+        if !editing { draft.note = draft.note.trimmingCharacters(in: .whitespacesAndNewlines) }
+        try store.save(draft, editing: editing)
+        if !editing {
+            if draft.medType == .zaepfchen { store.setWirkDefault(wirk) }
+            // Keep the selected site and medication as before, but start a fresh entry.
+            entry.id = UUID()
+            entry.timestamp = Date()
+            entry.note = ""
+            tempText = ""
+            original = entry
+            originalWirk = wirk
+        }
+    }
+
+    static func message(for error: Error) -> String {
+        if let validation = error as? FeverEntry.ValidationError { return validation.localizedDescription }
+        return String(localized: "Die Daten konnten nicht gespeichert werden. Deine Eingaben bleiben erhalten. Bitte prüfe den Speicherplatz und versuche es erneut.")
+    }
+}
+
 struct ErfassungView: View {
-
     @EnvironmentObject private var store: FeverStore
-
-    @State private var tempText = ""
-    @State private var timestamp = Date()
-    @State private var site: MeasurementSite = .rektal
-    @State private var medType: MedType = .keine
-    @State private var dose = "60 mg"
-    @State private var activeIngredient = "Paracetamol"
-    @State private var note = ""
-    @State private var wirk = 8
+    @Environment(\.dismiss) private var dismiss
+    @FocusState private var focus: Field?
+    @Bindable var draft: EntryDraft
     @State private var errorText: String?
+    var scrollRequest = 0
+
+    private enum Field { case temperature, note }
 
     var body: some View {
+        ScrollViewReader { proxy in
+            form
+                .onChange(of: scrollRequest) { proxy.scrollTo(Field.temperature, anchor: .top) }
+                .toolbarVisibility(focus == nil ? .automatic : .hidden, for: .tabBar)
+                .task(id: focus) {
+                    guard focus == .note else { return }
+                    // Wait for the keyboard to resize the form before scrolling its final section.
+                    try? await Task.sleep(for: .milliseconds(350))
+                    guard !Task.isCancelled else { return }
+                    withAnimation { proxy.scrollTo(Field.note, anchor: .top) }
+                }
+        }
+    }
+
+    private var form: some View {
         Form {
-            Section("Messung") {
+            Section {
                 HStack {
-                    TextField("36,0", text: $tempText)
+                    TextField("36,0", text: $draft.tempText)
                         .keyboardType(.decimalPad)
                         .font(.title2)
+                        .focused($focus, equals: .temperature)
                     Text("°C")
                         .foregroundColor(.secondary)
                     Spacer()
-                    tempBadge
+                    if let t = try? FeverEntry.validatedTemperature(draft.tempText, medication: draft.entry.medType) {
+                        let level = TempClass(temperature: t)
+                        Text(level.label)
+                            .font(.caption)
+                            .padding(.horizontal, AppSpacing.standard)
+                            .padding(.vertical, AppSpacing.tight)
+                            .background(level.color.opacity(0.2), in: Capsule())
+                    }
                 }
-                DatePicker("Uhrzeit / Datum", selection: $timestamp)
-                Picker("Messort", selection: $site) {
+                DatePicker("Uhrzeit / Datum", selection: $draft.entry.timestamp)
+                Picker("Messort", selection: $draft.entry.site) {
                     ForEach(MeasurementSite.allCases) { s in
                         Text(s.rawValue).tag(s)
                     }
                 }
+            } header: {
+                Text("Messung").id(Field.temperature)
             }
+            .simultaneousGesture(TapGesture().onEnded {
+                if focus == .note { focus = nil }
+            })
 
             Section("Fiebermittel") {
-                Picker("Mittel", selection: $medType) {
+                Picker("Mittel", selection: $draft.entry.medType) {
                     ForEach(MedType.allCases) { m in
                         Text(m.rawValue).tag(m)
                     }
                 }
-                if medType != .keine {
-                    Picker("Menge", selection: $dose) {
-                        ForEach(medType.doses, id: \.self) { d in
+                if draft.entry.medType != .keine {
+                    Picker("Menge", selection: $draft.entry.dose) {
+                        ForEach(draft.entry.medType.doses, id: \.self) { d in
                             Text(d).tag(d)
                         }
                     }
-                    Picker("Wirkstoff", selection: $activeIngredient) {
+                    Picker("Wirkstoff", selection: $draft.entry.activeIngredient) {
                         Text("Paracetamol").tag("Paracetamol")
                         Text("Ibuprofen").tag("Ibuprofen")
                     }
-                    if medType == .zaepfchen {
-                        Picker("Wirkzeit Zäpfchen", selection: $wirk) {
+                    if draft.entry.medType == .zaepfchen {
+                        Picker("Wirkzeit Zäpfchen", selection: $draft.wirk) {
                             Text("6 Stunden").tag(6)
                             Text("7 Stunden").tag(7)
                             Text("8 Stunden").tag(8)
                         }
                     }
-                    Text(medType.hint)
+                    Text(draft.entry.medType.hint)
                         .font(.footnote)
                         .foregroundColor(.secondary)
                 }
             }
+            .simultaneousGesture(TapGesture().onEnded { focus = nil })
 
             Section("Notiz (optional)") {
-                TextEditor(text: $note)
+                TextEditor(text: $draft.entry.note)
                     .frame(minHeight: 70)
+                    .focused($focus, equals: .note)
+                    .id(Field.note)
             }
 
-            Section {
-                Button {
-                    save()
-                } label: {
-                    Label("Eintrag speichern", systemImage: "plus.circle.fill")
-                        .frame(maxWidth: .infinity)
-                }
-            }
-
-            if let errorText {
+            if !draft.editing {
                 Section {
-                    Text(errorText)
-                        .foregroundColor(.red)
-                        .font(.footnote)
+                    Button(action: save) {
+                        Label("Eintrag speichern", systemImage: "plus.circle.fill")
+                            .frame(maxWidth: .infinity)
+                    }
                 }
             }
         }
-        .onAppear {
-            wirk = store.wirkDefault
-        }
-        .onChange(of: medType) { _, _ in
-            dose = medType.doses.first ?? "—"
-            if medType == .keine {
-                activeIngredient = "Paracetamol"
+        .groupedContent(top: draft.editing ? AppSpacing.standard : 0)
+        .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
+            if focus != nil {
+                Button("Fertig") { focus = nil }
+                    .buttonStyle(.glass)
+                    .controlSize(.large)
+                    .padding(.trailing)
+                    .padding(.bottom, AppSpacing.standard)
             }
         }
-    }
-
-    // MARK: - Hilfsansichten
-
-    @ViewBuilder
-    private var tempBadge: some View {
-        if let t = parsedTemp {
-            let cls = tempClass(for: t)
-            Text(cls.label)
-                .font(.caption)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                .background(color(for: cls).opacity(0.2), in: Capsule())
-                .foregroundColor(color(for: cls))
+        .scrollDismissesKeyboard(.interactively)
+        .toolbar {
+            if draft.editing {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Abbrechen") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Speichern", action: save)
+                }
+            }
+        }
+        .onDisappear { focus = nil }
+        .onChange(of: store.activeChildId) { focus = nil }
+        .onChange(of: draft.entry.medType) { _, type in
+            guard draft.hasChanges else { return }
+            draft.entry.dose = type.doses.first ?? "—"
+            if type == .keine || draft.entry.activeIngredient == "—" {
+                draft.entry.activeIngredient = "Paracetamol"
+            }
+        }
+        .alert("Eintrag nicht gespeichert", isPresented: Binding(
+            get: { errorText != nil },
+            set: { if !$0 { errorText = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(errorText ?? "")
         }
     }
-
-    private func tempClass(for t: Double) -> TempClass {
-        if t < 37.5 { return .normal }
-        if t < 38.5 { return .elevated }
-        return .fever
-    }
-
-    private func color(for cls: TempClass) -> Color {
-        switch cls {
-        case .normal: return .green
-        case .elevated: return .orange
-        case .fever: return .red
-        }
-    }
-
-    /// Akzeptiert Punkt und Komma als Dezimaltrennzeichen.
-    private var parsedTemp: Double? {
-        let normalized = tempText.replacingOccurrences(of: ",", with: ".")
-        guard let value = Double(normalized) else { return nil }
-        return value
-    }
-
-    // MARK: - Speichern
 
     private func save() {
-        errorText = nil
-
-        let temp = parsedTemp
-        if let temp, temp < 34 || temp > 42.5 {
-            errorText = "Bitte gültige Temperatur eingeben (34–42,5 °C)."
-            return
-        }
-        if temp == nil && medType == .keine {
-            errorText = "Bitte Temperatur oder Fiebermittel angeben."
-            return
-        }
-
-        let entry = FeverEntry(
-            temp: temp,
-            timestamp: timestamp,
-            site: site,
-            medType: medType,
-            dose: medType == .keine ? "—" : dose,
-            activeIngredient: medType == .keine ? "—" : activeIngredient,
-            note: note.trimmingCharacters(in: .whitespacesAndNewlines),
-            wirkDurationHours: medType == .zaepfchen ? wirk : nil
-        )
-
-        store.add(entry)
-
-        // Felder zurücksetzen
-        tempText = ""
-        note = ""
-        timestamp = Date()
-        if medType == .zaepfchen {
-            store.setWirkDefault(wirk)
+        do {
+            try draft.save(in: store)
+            focus = nil
+            if draft.editing { dismiss() }
+        } catch {
+            errorText = EntryDraft.message(for: error)
         }
     }
 }

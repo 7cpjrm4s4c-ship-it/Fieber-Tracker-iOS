@@ -1,7 +1,6 @@
 import SwiftUI
 
 struct VerlaufView: View {
-
     @EnvironmentObject private var store: FeverStore
 
     enum Range: String, CaseIterable, Identifiable {
@@ -24,22 +23,25 @@ struct VerlaufView: View {
         }
     }
 
-    @State private var range: Range = .all
+    var scrollRequest = 0
+    @Binding var range: Range
+    let filtered: [FeverEntry]
     @State private var editing: FeverEntry?
-    @State private var shareURL: URL?
-    @State private var confirmClear = false
-
-    private var filtered: [FeverEntry] {
-        store.filteredEntries(hours: range.hours)
-            .sorted { $0.timestamp > $1.timestamp }
+    var body: some View {
+        ScrollViewReader { proxy in
+            history(filtered)
+                .onChange(of: scrollRequest) { proxy.scrollTo("historyTop", anchor: .top) }
+        }
     }
 
-    var body: some View {
-        List {
-            if let med = store.latestMedEntry {
+    private func history(_ filtered: [FeverEntry]) -> some View {
+        let medication = filtered.first { $0.medType != .keine }
+        return List {
+            if let med = medication {
                 Section {
                     WirkzeitBanner(entry: med)
                         .listRowInsets(EdgeInsets())
+                        .id("historyTop")
                 }
             }
 
@@ -49,10 +51,11 @@ struct VerlaufView: View {
                         Text(r.rawValue).tag(r)
                     }
                 }
+                .id(medication == nil ? "historyTop" : "range")
             }
 
             Section {
-                statsRow
+                statsRow(filtered)
             } header: {
                 Text("Statistik")
             }
@@ -70,9 +73,8 @@ struct VerlaufView: View {
                         .onTapGesture { editing = entry }
                 }
                 .onDelete { indexSet in
-                    let entries = filtered
-                    for index in indexSet where index < entries.count {
-                        store.delete(id: entries[index].id)
+                    for index in indexSet where index < filtered.count {
+                        store.delete(id: filtered[index].id)
                     }
                 }
             } header: {
@@ -83,54 +85,28 @@ struct VerlaufView: View {
                 }
             }
         }
+        .groupedContent(top: 0)
         .sheet(item: $editing) { entry in
-            EditEntrySheet(entry: entry)
-        }
-        .sheet(item: $shareURL) { url in
-            ShareSheet(items: [url])
-        }
-        .toolbar {
-            ToolbarItemGroup(placement: .navigationBarTrailing) {
-                Button {
-                    exportPDF()
-                } label: {
-                    Image(systemName: "doc")
-                }
-                Button {
-                    confirmClear = true
-                } label: {
-                    Image(systemName: "trash")
-                }
-            }
-        }
-        .confirmationDialog(
-            "Alle Einträge von " + store.activeChild.name + " löschen?",
-            isPresented: $confirmClear,
-            titleVisibility: .visible
-        ) {
-            Button("Löschen", role: .destructive) {
-                store.clearActiveChild()
-            }
-            Button("Abbrechen", role: .cancel) {}
+            EditEntrySheet(entry: entry, childID: store.activeChildId)
         }
     }
 
     // MARK: - Statistik
 
-    private var statsRow: some View {
-        let s = store.stats(for: filtered)
+    private func statsRow(_ filtered: [FeverEntry]) -> some View {
+        let s = FeverStore.stats(for: filtered)
         return HStack {
             stat(value: String(s.count), label: "Messungen")
             Spacer()
-            stat(value: s.max.map { String(format: "%.1f", $0) } ?? "—", label: "Höchst °C")
+            stat(value: s.max.map { FeverEntry.number($0) } ?? "—", label: "Höchst °C")
             Spacer()
-            stat(value: s.avg.map { String(format: "%.1f", $0) } ?? "—", label: "Ø Temp °C")
+            stat(value: s.avg.map { FeverEntry.number($0) } ?? "—", label: "Ø Temp °C")
         }
         .frame(maxWidth: .infinity)
     }
 
     private func stat(value: String, label: String) -> some View {
-        VStack(spacing: 2) {
+        VStack(spacing: AppSpacing.tight) {
             Text(value)
                 .font(.title2.bold())
             Text(label)
@@ -139,21 +115,74 @@ struct VerlaufView: View {
         }
     }
 
-    // MARK: - PDF
-
-    private func exportPDF() {
-        let entries = store.activeEntries
-        guard !entries.isEmpty else { return }
-        let data = PDFExporter.makePDF(child: store.activeChild, entries: entries)
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("Fieber-Verlauf-" + store.activeChild.name + ".pdf")
-        try? data.write(to: url, options: [.atomic])
-        shareURL = url
-    }
 }
 
-extension URL: Identifiable {
-    public var id: String { absoluteString }
+struct HistoryActions: ToolbarContent {
+    @EnvironmentObject private var store: FeverStore
+    let filtered: [FeverEntry]
+    let range: VerlaufView.Range
+
+    private struct SharedPDF: Identifiable {
+        let url: URL
+
+        var id: String { url.absoluteString }
+    }
+
+    @State private var sharedPDF: SharedPDF?
+    @State private var exportFailed = false
+    @State private var confirmClear = false
+
+    var body: some ToolbarContent {
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                exportPDF(filtered)
+            } label: {
+                Label("PDF teilen", systemImage: "square.and.arrow.up")
+            }
+            .disabled(filtered.isEmpty || sharedPDF != nil)
+            .sheet(item: $sharedPDF) { pdf in
+                ShareSheet(url: pdf.url) { failed in
+                    sharedPDF = nil
+                    exportFailed = failed
+                }
+            }
+            .alert("PDF konnte nicht erstellt oder geteilt werden", isPresented: $exportFailed) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text("Bitte prüfe den verfügbaren Speicherplatz und versuche es erneut.")
+            }
+        }
+        ToolbarItem(placement: .topBarTrailing) {
+            Button {
+                confirmClear = true
+            } label: {
+                Label("Alle Einträge löschen", systemImage: "trash")
+            }
+            .confirmationDialog(
+                "Alle Einträge von " + (store.activeChild?.name ?? "dem ausgewählten Kind") + " löschen?",
+                isPresented: $confirmClear,
+                titleVisibility: .visible
+            ) {
+                Button("Löschen", role: .destructive) {
+                    store.clearActiveChild()
+                }
+                Button("Abbrechen", role: .cancel) {}
+            }
+        }
+    }
+
+    // MARK: - PDF
+
+    private func exportPDF(_ entries: [FeverEntry]) {
+        guard let child = store.activeChild else { return }
+        guard !entries.isEmpty else { return }
+        do {
+            let url = try PDFExporter.export(child: child, entries: entries, period: range.rawValue)
+            sharedPDF = SharedPDF(url: url)
+        } catch {
+            exportFailed = true
+        }
+    }
 }
 
 // MARK: - Eintragszeile
@@ -171,17 +200,21 @@ struct EntryRow: View {
     }()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: AppSpacing.standard) {
             HStack {
-                Text(entry.temp.map { String(format: "%.1f °C", $0) } ?? "—")
+                Text(entry.temperatureText)
                     .font(.title3.bold())
                 Spacer()
                 Text(Self.formatter.string(from: entry.timestamp))
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            HStack(spacing: 6) {
-                badge
+            HStack(spacing: AppSpacing.standard) {
+                if entry.hasInvalidTemperature {
+                    Text("Ungültiger Messwert").font(.caption.bold())
+                } else if entry.temp != nil {
+                    badge
+                }
                 if entry.medType != .keine {
                     chip(icon: "pills", text: entry.medType.rawValue + " · " + entry.dose + " · " + entry.activeIngredient)
                 }
@@ -189,36 +222,29 @@ struct EntryRow: View {
                     chip(icon: "note.text", text: "Notiz")
                 }
             }
-            Text(entry.site.rawValue)
-                .font(.caption)
-                .foregroundColor(.secondary)
+            if entry.temp != nil {
+                Text(entry.site.rawValue)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
-        .padding(.vertical, 2)
     }
 
     private var badge: some View {
         let cls = entry.tempClass
         return Text(cls.label)
             .font(.caption2.bold())
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(color(for: cls).opacity(0.18), in: Capsule())
-            .foregroundColor(color(for: cls))
-    }
-
-    private func color(for cls: TempClass) -> Color {
-        switch cls {
-        case .normal: return .green
-        case .elevated: return .orange
-        case .fever: return .red
-        }
+            .padding(.horizontal, AppSpacing.standard)
+            .padding(.vertical, AppSpacing.tight)
+            .background(cls.color.opacity(0.18), in: Capsule())
+            .foregroundStyle(.primary)
     }
 
     private func chip(icon: String, text: String) -> some View {
         Label(text, systemImage: icon)
             .font(.caption2)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, AppSpacing.standard)
+            .padding(.vertical, AppSpacing.tight)
             .background(Color(.tertiarySystemFill), in: Capsule())
     }
 }

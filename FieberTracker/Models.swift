@@ -62,6 +62,10 @@ enum TempClass {
     case elevated
     case fever
 
+    init(temperature: Double) {
+        self = temperature < 37.5 ? .normal : (temperature < 38.5 ? .elevated : .fever)
+    }
+
     var label: String {
         switch self {
         case .normal: return "Kein Fieber"
@@ -83,13 +87,52 @@ struct FeverEntry: Identifiable, Codable, Equatable {
     /// Wirkzeit in Stunden; nur für Zäpfchen relevant, sonst nil.
     var wirkDurationHours: Int?
 
-    var hasTemperature: Bool { temp != nil }
+    static func number(_ value: Double) -> String {
+        value.formatted(.number.locale(Locale(identifier: "de_DE")).precision(.fractionLength(1)))
+    }
+
+    static let temperatureRange = 34.0...42.5
+
+    enum ValidationError: LocalizedError {
+        case missing, invalid
+
+        var errorDescription: String? {
+            switch self {
+            case .missing: return String(localized: "Bitte Temperatur oder Fiebermittel angeben.")
+            case .invalid: return String(localized: "Bitte eine gültige Temperatur zwischen 34 und 42,5 °C eingeben.")
+            }
+        }
+    }
+
+    static func validatedTemperature(_ input: String, medication: MedType) throws -> Double? {
+        let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            guard medication != .keine else { throw ValidationError.missing }
+            return nil
+        }
+        let normalized = text.replacingOccurrences(of: ",", with: ".")
+        guard normalized.allSatisfy({ $0.isNumber || $0 == "." }),
+              let value = Double(normalized), temperatureRange.contains(value) else {
+            throw ValidationError.invalid
+        }
+        return value
+    }
+
+    var measuredTemperature: Double? {
+        guard let temp, Self.temperatureRange.contains(temp) else { return nil }
+        return temp
+    }
+
+    var hasInvalidTemperature: Bool { temp != nil && measuredTemperature == nil }
+
+    var temperatureText: String {
+        guard let temp else { return "—" }
+        if hasInvalidTemperature { return String(temp).replacingOccurrences(of: ".", with: ",") + " °C" }
+        return Self.number(temp) + " °C"
+    }
 
     var tempClass: TempClass {
-        guard let t = temp else { return .normal }
-        if t < 37.5 { return .normal }
-        if t < 38.5 { return .elevated }
-        return .fever
+        temp.map(TempClass.init(temperature:)) ?? .normal
     }
 
     /// Ende der Wirkzeit; Saft fest 8 Stunden, Zäpfchen einstellbar 6 bis 8 Stunden.

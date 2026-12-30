@@ -23,13 +23,6 @@ final class FeverStore: ObservableObject {
     private let fileURL: URL
     private let prefs = UserDefaults.standard
 
-    /// IDs der vormals fest hinterlegten Kinder; für die Migration alter Datenbestände.
-    private static let legacyChildren: [String: (name: String, emoji: String)] = [
-        "child-leni": ("Leni", "👧🏻"),
-        "child-rosa": ("Rosa", "👶🏻"),
-        "child-ben": ("Ben", "👦🏻")
-    ]
-
     init() {
         let dir = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         fileURL = dir.appendingPathComponent("fieber-tracker-data.json")
@@ -49,6 +42,8 @@ final class FeverStore: ObservableObject {
         if activeChildId == nil {
             activeChildId = children.first?.id
         }
+
+        refreshNotification()
     }
 
     // MARK: - Zugriff
@@ -64,13 +59,6 @@ final class FeverStore: ObservableObject {
     var activeEntries: [FeverEntry] {
         guard let id = activeChildId else { return [] }
         return entries(for: id)
-    }
-
-    /// Neuester Eintrag mit Fiebermittel, unabhängig vom Zeitraumfilter.
-    var latestMedEntry: FeverEntry? {
-        activeEntries
-            .filter { $0.medType != .keine }
-            .max { $0.timestamp < $1.timestamp }
     }
 
     func select(_ id: String) {
@@ -121,24 +109,28 @@ final class FeverStore: ObservableObject {
 
     // MARK: - Mutationen der Einträge
 
-    func add(_ entry: FeverEntry) {
-        guard let id = activeChildId else { return }
-        entriesByChild[id, default: []].insert(entry, at: 0)
-        persist()
+    @Published private(set) var saveConfirmation: UUID?
+
+    func save(_ entry: FeverEntry, editing: Bool) throws {
+        guard let id = activeChildId else { throw CocoaError(.fileNoSuchFile) }
+        var updated = entriesByChild
+        if editing {
+            guard let index = updated[id]?.firstIndex(where: { $0.id == entry.id }) else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            updated[id]?[index] = entry
+        } else {
+            updated[id, default: []].insert(entry, at: 0)
+        }
+
+        // Publish the change and trigger side effects only after the atomic write succeeds.
+        try write(updated)
+        entriesByChild = updated
+        saveConfirmation = UUID()
         refreshNotification()
-        if healthKitEnabled, let t = entry.temp {
+        if !editing, healthKitEnabled, let t = entry.temp {
             HealthKitService.shared.saveTemperature(t, at: entry.timestamp)
         }
-    }
-
-    func update(_ entry: FeverEntry) {
-        guard let id = activeChildId else { return }
-        guard var list = entriesByChild[id] else { return }
-        guard let idx = list.firstIndex(where: { $0.id == entry.id }) else { return }
-        list[idx] = entry
-        entriesByChild[id] = list
-        persist()
-        refreshNotification()
     }
 
     func delete(id: UUID) {
@@ -167,17 +159,17 @@ final class FeverStore: ObservableObject {
 
     // MARK: - Statistik
 
-    func filteredEntries(hours: Int?) -> [FeverEntry] {
+    func filteredEntries(hours: Int?, now: Date = .now) -> [FeverEntry] {
         let entries = activeEntries
         guard let hours else { return entries }
-        let cutoff = Date().addingTimeInterval(-Double(hours) * 3600)
-        return entries.filter { $0.timestamp >= cutoff }
+        let cutoff = now.addingTimeInterval(-Double(hours) * 3600)
+        return entries.filter { $0.timestamp >= cutoff && $0.timestamp <= now }
     }
 
-    func stats(for entries: [FeverEntry]) -> (count: Int, max: Double?, avg: Double?) {
-        let temps = entries.compactMap { $0.temp }
+    static func stats(for entries: [FeverEntry]) -> (count: Int, min: Double?, max: Double?, avg: Double?) {
+        let temps = entries.compactMap(\.measuredTemperature)
         let avg = temps.isEmpty ? nil : temps.reduce(0, +) / Double(temps.count)
-        return (entries.count, temps.max(), avg)
+        return (temps.count, temps.min(), temps.max(), avg)
     }
 
     // MARK: - Persistenz
@@ -185,7 +177,9 @@ final class FeverStore: ObservableObject {
     private func loadData() {
         guard let data = try? Data(contentsOf: fileURL) else { return }
 
-        if let decoded = try? JSONDecoder().decode(AppData.self, from: data) {
+        // Both fields are optional, so decoding alone also succeeds for a legacy dictionary.
+        if let decoded = try? JSONDecoder().decode(AppData.self, from: data),
+           decoded.children != nil || decoded.entriesByChild != nil {
             children = decoded.children ?? []
             entriesByChild = decoded.entriesByChild ?? [:]
             return
@@ -199,9 +193,13 @@ final class FeverStore: ObservableObject {
     }
 
     private func persist() {
-        let data = AppData(children: children, entriesByChild: entriesByChild)
-        guard let encoded = try? JSONEncoder().encode(data) else { return }
-        try? encoded.write(to: fileURL, options: [.atomic])
+        try? write(entriesByChild)
+    }
+
+    private func write(_ entries: [String: [FeverEntry]]) throws {
+        let data = AppData(children: children, entriesByChild: entries)
+        let encoded = try JSONEncoder().encode(data)
+        try encoded.write(to: fileURL, options: [.atomic])
     }
 
     /// Erststart und Migration alter Datenbestände.
@@ -210,20 +208,10 @@ final class FeverStore: ObservableObject {
         guard children.isEmpty else { return }
 
         if !entriesByChild.isEmpty {
-            // Bekannte IDs in fester Reihenfolge materialisieren,
-            // danach unbekannte Schlüssel, damit keine Einträge verloren gehen.
-            var migrated: [Child] = []
-            let keys = entriesByChild.keys
-            let legacyOrder = ["child-leni", "child-rosa", "child-ben"]
-            for key in legacyOrder where keys.contains(key) {
-                if let info = Self.legacyChildren[key] {
-                    migrated.append(Child(id: key, name: info.name, emoji: info.emoji))
-                }
+            // Legacy files contain only IDs. Preserve the keys that link each profile to its entries.
+            children = entriesByChild.keys.sorted().enumerated().map { index, id in
+                Child(id: id, name: "Kind \(index + 1)", emoji: "👶🏻")
             }
-            for key in keys.sorted() where migrated.allSatisfy({ $0.id != key }) {
-                migrated.append(Child(id: key, name: "Kind", emoji: "👶🏻"))
-            }
-            children = migrated
             persist()
             prefs.set(true, forKey: "didInitializeChildren")
         } else if !prefs.bool(forKey: "didInitializeChildren") {
