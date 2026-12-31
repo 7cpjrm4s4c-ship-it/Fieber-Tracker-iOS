@@ -8,22 +8,13 @@ struct IllnessView: View {
     @State private var selectedID: UUID?
     @State private var editor: Illness?
     @State private var creating = false
-    @State private var event: HealthEvent?
     @State private var addingEvent = false
     @State private var deletion: Illness?
     @State private var storageFailed = false
 
-    private var episodes: [Illness] {
-        store.activeIllnesses.sorted { $0.startedAt > $1.startedAt }
-    }
-
-    private var events: [HealthEvent] {
-        store.activeEntries
-            .filter { selectedID == nil || $0.illnessID == selectedID }
-            .sorted { $0.timestamp > $1.timestamp }
-    }
-
     var body: some View {
+        let history = store.history(hours: nil, illnessID: selectedID)
+        let episodes = history.illnesses
         ScrollViewReader { proxy in
             List {
                 Section {
@@ -33,16 +24,7 @@ struct IllnessView: View {
                     .id("illnessTop")
                     ForEach(episodes) { illness in
                         Button { editor = illness } label: {
-                            VStack(alignment: .leading, spacing: AppSpacing.tight) {
-                                Text(illness.title).font(.headline)
-                                Text(illness.startedAt, format: .dateTime.day().month().year().hour().minute())
-                                if let end = illness.endedAt {
-                                    Text("Ende: \(end.formatted(date: .numeric, time: .shortened))")
-                                } else {
-                                    Text("Offen").foregroundStyle(.secondary)
-                                }
-                            }
-                            .foregroundStyle(.primary)
+                            IllnessSummary(illness: illness)
                         }
                         .swipeActions {
                             Button("Löschen", role: .destructive) { deletion = illness }
@@ -64,18 +46,12 @@ struct IllnessView: View {
                     Button { addingEvent = true } label: {
                         Label("Verlaufseintrag hinzufügen", systemImage: "plus.circle")
                     }
-                    let entries = events
+                    let entries = history.events
                     if entries.isEmpty {
                         Text("Noch keine Einträge").foregroundStyle(.secondary)
                     }
                     ForEach(entries) { entry in
-                        Button { event = entry } label: {
-                            EntryRow(entry: entry).foregroundStyle(.primary)
-                        }
-                    }
-                    .onDelete { offsets in
-                        do { try store.delete(ids: Set(offsets.map { entries[$0].id })) }
-                        catch { storageFailed = true }
+                        EventRow(entry: entry, illnessForm: true)
                     }
                 }
             }
@@ -91,9 +67,6 @@ struct IllnessView: View {
         .sheet(isPresented: $addingEvent) {
             EditEntrySheet(entry: nil, childID: childID, illnessForm: true,
                            illnessID: selectedID, wirkDefault: store.wirkDefault)
-        }
-        .sheet(item: $event) { item in
-            EditEntrySheet(entry: item, childID: childID, illnessForm: true)
         }
         .confirmationDialog("Erkrankung löschen?", isPresented: Binding(
             get: { deletion != nil }, set: { if !$0 { deletion = nil } }
@@ -114,13 +87,30 @@ struct IllnessView: View {
     }
 }
 
+struct IllnessSummary: View {
+    let illness: Illness
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: AppSpacing.tight) {
+            Text(illness.title).font(.headline)
+            Text("Beginn: \(illness.startedAt.formatted(date: .numeric, time: .shortened))")
+            if let end = illness.endedAt {
+                Text("Ende: \(end.formatted(date: .numeric, time: .shortened))")
+            } else {
+                Text("Offen").foregroundStyle(.secondary)
+            }
+        }
+        .foregroundStyle(.primary)
+    }
+}
+
 extension Illness {
     var displayName: String {
         "\(title) · \(startedAt.formatted(date: .numeric, time: .shortened))"
     }
 }
 
-private struct IllnessEditor: View {
+struct IllnessEditor: View {
     @EnvironmentObject private var store: FeverStore
     @Environment(\.dismiss) private var dismiss
     let childID: String

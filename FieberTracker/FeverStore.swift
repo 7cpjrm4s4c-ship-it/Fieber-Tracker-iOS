@@ -384,13 +384,29 @@ final class FeverStore: ObservableObject {
         prefs.set(enabled, forKey: "healthKitEnabled")
     }
 
-    // MARK: - Statistik
+    // MARK: - Gemeinsamer Verlauf
 
-    func filteredEntries(hours: Int?, now: Date = .now) -> [HealthEvent] {
-        let entries = activeEntries
-        guard let hours else { return entries }
-        let cutoff = now.addingTimeInterval(-Double(hours) * 3600)
-        return entries.filter { $0.timestamp >= cutoff && $0.timestamp <= now }
+    struct History {
+        let events: [HealthEvent]
+        let illnesses: [Illness]
+
+        var reportEntries: [HealthEvent] { events.filter(\.hasMeasurementOrMedication) }
+    }
+
+    func history(hours: Int?, illnessID: UUID? = nil, now: Date = .now) -> History {
+        let window = hours.map { now.addingTimeInterval(-Double($0) * 3600)...now }
+        let events = activeEntries.filter { event in
+            (illnessID == nil || event.illnessID == illnessID) &&
+            (window?.contains(event.timestamp) ?? true)
+        }.sorted { $0.timestamp > $1.timestamp }
+
+        // An episode may span the entire window without any individual events in it.
+        let illnesses = activeIllnesses.filter { illness in
+            guard let window else { return true }
+            return illness.startedAt <= window.upperBound &&
+                (illness.endedAt.map { $0 >= window.lowerBound } ?? true)
+        }.sorted { $0.startedAt > $1.startedAt }
+        return History(events: events, illnesses: illnesses)
     }
 
     static func stats(for entries: [HealthEvent]) -> (count: Int, min: Double?, max: Double?, avg: Double?) {

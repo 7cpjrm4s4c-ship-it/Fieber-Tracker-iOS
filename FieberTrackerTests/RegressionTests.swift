@@ -65,8 +65,8 @@ struct RegressionTests {
         for date in [start.addingTimeInterval(-1), start, now, now.addingTimeInterval(1)] {
             try store.save(sample(at: date), editing: false)
         }
-        #expect(store.filteredEntries(hours: hours, now: now).map(\.timestamp) == [now, start])
-        #expect(store.filteredEntries(hours: nil, now: now).count == 4)
+        #expect(store.history(hours: hours, now: now).events.map(\.timestamp) == [now, start])
+        #expect(store.history(hours: nil, now: now).events.count == 4)
     }
 
     @Test func statistics() {
@@ -174,7 +174,7 @@ extension RegressionTests {
         try store.save(sample(), editing: false)
         let calls = fixture.notifications.count
         for hours in [24, 48, 168, 720] {
-            #expect(store.filteredEntries(hours: hours, now: now.addingTimeInterval(800 * 3600)).isEmpty)
+            #expect(store.history(hours: hours, now: now.addingTimeInterval(800 * 3600)).events.isEmpty)
         }
         #expect(fixture.notifications.count == calls)
         let entries = try #require(fixture.notifications.last)
@@ -528,7 +528,7 @@ extension RegressionTests {
         let reopened = fixture.load()
         let child = try #require(reopened.activeChild)
         let range = VerlaufView.Range.h24
-        let filtered = reopened.filteredEntries(hours: range.hours, now: now)
+        let filtered = reopened.history(hours: range.hours, now: now).events
         let stats = FeverStore.stats(for: filtered)
         #expect(stats.count == 2 && stats.min == 37.4 && stats.max == 38.6 && stats.avg == 38)
         let edited = try #require(filtered.first { $0.id == event.id })
@@ -654,5 +654,65 @@ extension RegressionTests {
         try FileManager.default.createDirectory(at: fixture.file, withIntermediateDirectories: false)
         #expect(throws: CocoaError.self) { try store.deleteIllness(id: illness.id, childID: child) }
         #expect(store.activeIllnesses.first?.id == illness.id && store.activeEntries == before)
+    }
+}
+
+extension RegressionTests {
+    @Test(arguments: [24, 48, 168, 720])
+    func overlappingIllnessesWithoutEvents(hours: Int) throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let child = try #require(store.activeChildId)
+        let start = now.addingTimeInterval(-Double(hours) * 3600)
+        let before = start.addingTimeInterval(-1)
+        let after = now.addingTimeInterval(1)
+        let periods: [(Date, Date?)] = [
+            (before, before), (before, start), (before, nil),
+            (before, after), (now, now), (after, nil)
+        ]
+        for (index, period) in periods.enumerated() {
+            var illness = testIllness()
+            illness.title = "Test \(index)"
+            illness.startedAt = period.0
+            illness.endedAt = period.1
+            try store.saveIllness(illness, childID: child, editing: false)
+        }
+        let history = store.history(hours: hours, now: now)
+        #expect(history.events.isEmpty && history.reportEntries.isEmpty)
+        #expect(Set(history.illnesses.map(\.title)) == ["Test 1", "Test 2", "Test 3", "Test 4"])
+        #expect(store.history(hours: nil, now: now).illnesses.count == 6)
+    }
+
+    @Test func sharedHistoryKeepsOneEventPerID() throws {
+        let fixture = try Fixture()
+        let store = fixture.load()
+        let child = try #require(store.activeChildId)
+        let illness = testIllness()
+        try store.saveIllness(illness, childID: child, editing: false)
+        var combined = sample(38, medication: .saft)
+        combined.illnessID = illness.id
+        combined.symptoms = ["Test"]
+        var observation = sample(nil, at: now.addingTimeInterval(-1))
+        observation.illnessID = illness.id
+        observation.doctorVisit = "Testtermin"
+        let medication = sample(nil, medication: .zaepfchen)
+        let future = sample(40, at: now.addingTimeInterval(1))
+        for event in [combined, medication, future, observation] {
+            try store.save(event, editing: false)
+        }
+        let calls = fixture.notifications.count
+        let history = store.history(hours: 24, now: now)
+        #expect(history.events.map(\.id) == [medication.id, combined.id, observation.id])
+        #expect(history.reportEntries.map(\.id) == [medication.id, combined.id])
+        #expect(FeverStore.stats(for: history.events).count == 1)
+        let linked = store.history(hours: nil, illnessID: illness.id, now: now)
+        #expect(linked.events.map(\.id) == [combined.id, observation.id])
+        #expect(fixture.notifications.count == calls)
+        try store.delete(ids: [combined.id])
+        #expect(store.history(hours: nil, illnessID: illness.id).events.map(\.id) == [observation.id])
+        #expect(store.history(hours: 24, now: now).reportEntries.map(\.id) == [medication.id])
+        try store.clearActiveChild()
+        let reloaded = fixture.load().history(hours: nil)
+        #expect(reloaded.events.isEmpty && reloaded.illnesses.map(\.id) == [illness.id])
     }
 }

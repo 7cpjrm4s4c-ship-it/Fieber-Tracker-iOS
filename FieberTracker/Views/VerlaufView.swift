@@ -25,18 +25,17 @@ struct VerlaufView: View {
 
     var scrollRequest = 0
     @Binding var range: Range
-    let filtered: [HealthEvent]
-    @State private var storageFailed = false
-    @State private var editing: HealthEvent?
+    let history: FeverStore.History
+    @State private var editingIllness: Illness?
+
     var body: some View {
         ScrollViewReader { proxy in
-            history(filtered)
-                .storageAlert($storageFailed)
+            eventList(history.events)
                 .onChange(of: scrollRequest) { proxy.scrollTo("historyTop", anchor: .top) }
         }
     }
 
-    private func history(_ filtered: [HealthEvent]) -> some View {
+    private func eventList(_ filtered: [HealthEvent]) -> some View {
         let medication = filtered.first { $0.medication.type != .keine }
         return List {
             if let med = medication {
@@ -68,16 +67,19 @@ struct VerlaufView: View {
                 Text("Temperaturverlauf")
             }
 
+            if !history.illnesses.isEmpty {
+                Section("Erkrankungen im Zeitraum") {
+                    ForEach(history.illnesses) { illness in
+                        Button { editingIllness = illness } label: {
+                            IllnessSummary(illness: illness)
+                        }
+                    }
+                }
+            }
+
             Section {
                 ForEach(filtered) { entry in
-                    EntryRow(entry: entry)
-                        .contentShape(Rectangle())
-                        .onTapGesture { editing = entry }
-                }
-                .onDelete { indexSet in
-                    let ids = Set(indexSet.compactMap { filtered.indices.contains($0) ? filtered[$0].id : nil })
-                    do { try store.delete(ids: ids) }
-                    catch { storageFailed = true }
+                    EventRow(entry: entry, illnessForm: false)
                 }
             } header: {
                 Text(String(filtered.count) + (filtered.count == 1 ? " Eintrag" : " Einträge"))
@@ -88,8 +90,10 @@ struct VerlaufView: View {
             }
         }
         .groupedContent(top: 0)
-        .sheet(item: $editing) { entry in
-            EditEntrySheet(entry: entry, childID: store.activeChildId)
+        .sheet(item: $editingIllness) { illness in
+            if let id = store.activeChildId {
+                IllnessEditor(childID: id, illness: illness)
+            }
         }
     }
 
@@ -121,12 +125,8 @@ struct VerlaufView: View {
 
 struct HistoryActions: ToolbarContent {
     @EnvironmentObject private var store: FeverStore
-    let filtered: [HealthEvent]
+    let reportEntries: [HealthEvent]
     let range: VerlaufView.Range
-
-    private var reportEntries: [HealthEvent] {
-        filtered.filter(\.hasMeasurementOrMedication)
-    }
 
     private struct SharedPDF: Identifiable {
         let url: URL
@@ -165,6 +165,7 @@ struct HistoryActions: ToolbarContent {
             } label: {
                 Label("Alle Einträge löschen", systemImage: "trash")
             }
+            .disabled(store.activeEntries.isEmpty)
             .storageAlert($storageFailed)
             .confirmationDialog(
                 "Alle Einträge von " + (store.activeChild?.name ?? "dem ausgewählten Kind") + " löschen?",
@@ -176,6 +177,8 @@ struct HistoryActions: ToolbarContent {
                     catch { storageFailed = true }
                 }
                 Button("Abbrechen", role: .cancel) {}
+            } message: {
+                Text("Alle Verlaufseinträge dieses Profils werden unabhängig vom Zeitraum gelöscht. Die Erkrankungen bleiben erhalten.")
             }
         }
     }
@@ -196,10 +199,50 @@ struct HistoryActions: ToolbarContent {
 
 // MARK: - Eintragszeile
 
-struct EntryRow: View {
+struct EventRow: View {
+    @EnvironmentObject private var store: FeverStore
+    let entry: HealthEvent
+    let illnessForm: Bool
+    @State private var editing = false
+    @State private var deleting = false
+    @State private var storageFailed = false
+
+    var body: some View {
+        Button { editing = true } label: {
+            EntryRow(entry: entry).foregroundStyle(.primary)
+        }
+        .swipeActions(allowsFullSwipe: false) {
+            Button("Löschen", role: .destructive) { deleting = true }
+        }
+        .sheet(isPresented: $editing) {
+            EditEntrySheet(entry: entry, childID: store.activeChildId, illnessForm: illnessForm)
+        }
+        .confirmationDialog("Verlaufseintrag löschen?", isPresented: $deleting, titleVisibility: .visible) {
+            Button("Eintrag löschen", role: .destructive) {
+                do { try store.delete(ids: [entry.id]) }
+                catch { storageFailed = true }
+            }
+            Button("Abbrechen", role: .cancel) {}
+        } message: {
+            Text("Der Eintrag vom \(entry.timestamp.formatted(date: .numeric, time: .shortened)) wird aus allen Ansichten entfernt.")
+        }
+        .storageAlert($storageFailed)
+    }
+}
+
+private struct EntryRow: View {
 
     @EnvironmentObject private var store: FeverStore
     let entry: HealthEvent
+
+    private var heading: String {
+        if entry.temperature.value != nil { return entry.temperatureText }
+        if entry.medication.type != .keine { return String(localized: "Medikament") }
+        if entry.doctorVisit != nil { return String(localized: "Arztbesuch") }
+        if !entry.symptoms.isEmpty { return String(localized: "Beschwerden") }
+        if entry.wellbeing != nil { return String(localized: "Befinden") }
+        return String(localized: "Notiz")
+    }
 
     private static let formatter: DateFormatter = {
         let f = DateFormatter()
@@ -212,7 +255,7 @@ struct EntryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: AppSpacing.standard) {
             HStack {
-                Text(entry.hasMeasurementOrMedication ? entry.temperatureText : String(localized: "Beobachtung"))
+                Text(heading)
                     .font(.title3.bold())
                 Spacer()
                 Text(Self.formatter.string(from: entry.timestamp))
@@ -228,17 +271,14 @@ struct EntryRow: View {
                 if entry.medication.type != .keine {
                     chip(icon: "pills", text: entry.medication.type.rawValue + " · " + entry.medication.dose + " · " + entry.medication.activeIngredient)
                 }
-                if !entry.note.isEmpty {
-                    chip(icon: "note.text", text: "Notiz")
-                }
             }
             if let id = entry.illnessID, let illness = store.activeIllnesses.first(where: { $0.id == id }) {
-                Text(illness.title).font(.subheadline.bold())
+                Label(illness.displayName, systemImage: "cross.case").font(.subheadline)
             }
             if !entry.symptoms.isEmpty { Text(entry.symptoms.joined(separator: ", ")) }
             if let wellbeing = entry.wellbeing { Text("Befinden: \(wellbeing)") }
             if let visit = entry.doctorVisit { Text("Arztbesuch: \(visit)") }
-            if !entry.hasMeasurementOrMedication && !entry.note.isEmpty { Text(entry.note) }
+            if !entry.note.isEmpty { Text(entry.note).lineLimit(3) }
             if entry.temperature.value != nil {
                 Text(entry.temperature.site.rawValue)
                     .font(.caption)

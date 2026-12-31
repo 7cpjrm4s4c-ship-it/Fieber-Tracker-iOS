@@ -54,7 +54,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        let filtered = store.filteredEntries(hours: range.hours).sorted { $0.timestamp > $1.timestamp }
+        let history = store.history(hours: range.hours)
         NavigationStack {
             VStack(spacing: 0) {
                 if store.loadFailed {
@@ -81,7 +81,7 @@ struct ContentView: View {
                             }
                         }
                         Tab("Verlauf", systemImage: "chart.line.uptrend.xyaxis", value: Area.history) {
-                            VerlaufView(scrollRequest: historyScroll, range: $range, filtered: filtered)
+                            VerlaufView(scrollRequest: historyScroll, range: $range, history: history)
                         }
                     }
                     .tabBarMinimizeBehavior(.never)
@@ -145,7 +145,7 @@ struct ContentView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 if tab == .history && store.activeChild != nil {
-                    HistoryActions(filtered: filtered, range: range)
+                    HistoryActions(reportEntries: history.reportEntries, range: range)
                 }
                 ToolbarItem(placement: .navigationBarTrailing) {
                     NavigationLink {
