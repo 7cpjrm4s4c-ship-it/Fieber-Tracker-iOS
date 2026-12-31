@@ -160,7 +160,7 @@ struct ErfassungView: View {
             }
         }
         .interactiveDismissDisabled(modal && draft.hasChanges)
-        .groupedContent(top: modal ? AppSpacing.standard : 0)
+        .groupedContent(top: modal ? AppSpacing.standard : 0, hideTopScrollEdge: !modal)
         .safeAreaInset(edge: .bottom, alignment: .trailing, spacing: 0) {
             if focus != nil {
                 Button("Fertig") { focus = nil }

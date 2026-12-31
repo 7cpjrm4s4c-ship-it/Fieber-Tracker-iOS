@@ -89,7 +89,7 @@ struct VerlaufView: View {
                 }
             }
         }
-        .groupedContent(top: 0)
+        .groupedContent(top: 0, hideTopScrollEdge: true)
         .sheet(item: $editingIllness) { illness in
             if let id = store.activeChildId {
                 IllnessEditor(childID: id, illness: illness)

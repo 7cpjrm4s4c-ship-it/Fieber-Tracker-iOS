@@ -55,7 +55,7 @@ struct IllnessView: View {
                     }
                 }
             }
-            .groupedContent(top: 0)
+            .groupedContent(top: 0, hideTopScrollEdge: true)
             .onChange(of: scrollRequest) { proxy.scrollTo("illnessTop", anchor: .top) }
         }
         .sheet(isPresented: $creating) {

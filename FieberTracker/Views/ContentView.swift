@@ -15,8 +15,9 @@ extension View {
         }
     }
 
-    func groupedContent(top: CGFloat = AppSpacing.standard) -> some View {
+    func groupedContent(top: CGFloat = AppSpacing.standard, hideTopScrollEdge: Bool = false) -> some View {
         self
+            .scrollEdgeEffectHidden(hideTopScrollEdge, for: .top)
             .listSectionSpacing(AppSpacing.standard)
             .contentMargins(.top, top, for: .scrollContent)
             .scrollContentBackground(.hidden)
