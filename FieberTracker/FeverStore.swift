@@ -177,7 +177,7 @@ final class FeverStore: ObservableObject {
 
     private let storage: LocalDataStore
     private let prefs: UserDefaults
-    private let updateNotification: ([HealthEvent]) -> Void
+    private let updateNotification: ([ProfileData], Bool) -> Void
     private let exportTemperature: (Double, Date) -> Void
 
     convenience init() {
@@ -185,13 +185,13 @@ final class FeverStore: ObservableObject {
         self.init(
             fileURL: dir.appendingPathComponent("fieber-tracker-data.json"),
             prefs: .standard,
-            updateNotification: { NotificationService.shared.updateWirkzeitNotification(for: $0) },
+            updateNotification: { NotificationService.shared.submit($0, requestPermission: $1) },
             exportTemperature: { HealthKitService.shared.saveTemperature($0, at: $1) }
         )
     }
 
     init(fileURL: URL, prefs: UserDefaults,
-         updateNotification: @escaping ([HealthEvent]) -> Void,
+         updateNotification: @escaping ([ProfileData], Bool) -> Void,
          exportTemperature: @escaping (Double, Date) -> Void) {
         storage = LocalDataStore(url: fileURL)
         self.prefs = prefs
@@ -221,7 +221,7 @@ final class FeverStore: ObservableObject {
         loadFailed = false
         let saved = prefs.string(forKey: "activeChildId")
         activeChildId = children.first { $0.id == saved }?.id ?? children.first?.id
-        refreshNotification()
+        refreshNotifications(requestPermission: true)
     }
 
     // Only publish the candidate after its atomic replacement succeeded.
@@ -252,7 +252,6 @@ final class FeverStore: ObservableObject {
         guard children.contains(where: { $0.id == id }) else { return }
         activeChildId = id
         prefs.set(id, forKey: "activeChildId")
-        refreshNotification()
     }
 
     // MARK: - Kinderverwaltung
@@ -286,7 +285,7 @@ final class FeverStore: ObservableObject {
             activeChildId = children.first?.id
             prefs.set(activeChildId, forKey: "activeChildId")
         }
-        refreshNotification()
+        refreshNotifications()
     }
 
     // MARK: - Erkrankungen
@@ -358,7 +357,7 @@ final class FeverStore: ObservableObject {
             }
         }
         saveConfirmation = UUID()
-        refreshNotification()
+        refreshNotifications()
         if !editing, healthKitEnabled, let t = entry.temperature.value {
             exportTemperature(t, entry.timestamp)
         }
@@ -366,12 +365,12 @@ final class FeverStore: ObservableObject {
 
     func delete(ids: Set<UUID>) throws {
         try changeEvents { $0.removeAll { ids.contains($0.id) } }
-        refreshNotification()
+        refreshNotifications()
     }
 
     func clearActiveChild() throws {
         try changeEvents { $0.removeAll() }
-        refreshNotification()
+        refreshNotifications()
     }
 
     func setWirkDefault(_ hours: Int) {
@@ -415,7 +414,8 @@ final class FeverStore: ObservableObject {
         return (temps.count, temps.min(), temps.max(), avg)
     }
 
-    private func refreshNotification() {
-        updateNotification(activeEntries)
+    func refreshNotifications(requestPermission: Bool = false) {
+        guard !loadFailed else { return }
+        updateNotification(data.profiles, requestPermission)
     }
 }

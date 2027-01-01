@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct FieberTrackerApp: App {
 
+    @Environment(\.scenePhase) private var scenePhase
     @AppStorage("appearance") private var appearance = Appearance.system
     @StateObject private var store = FeverStore()
 
@@ -15,8 +16,8 @@ struct FieberTrackerApp: App {
             ContentView()
                 .environmentObject(store)
                 .preferredColorScheme(appearance.scheme)
-                .onAppear {
-                    NotificationService.shared.requestAuthorization()
+                .onChange(of: scenePhase) { _, phase in
+                    if phase == .active { store.refreshNotifications(requestPermission: true) }
                 }
         }
     }

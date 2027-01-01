@@ -15,7 +15,9 @@ private final class Fixture {
     let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let prefs: UserDefaults
     var file: URL { directory.appendingPathComponent("test.json") }
-    var notifications: [[HealthEvent]] = []
+    var notifications: [[ProfileData]] = []
+    var service: NotificationService?
+    var pendingWork: Task<Void, Never>?
     var exports: [Double] = []
 
     init() throws {
@@ -30,7 +32,10 @@ private final class Fixture {
 
     func load() -> FeverStore {
         FeverStore(fileURL: file, prefs: prefs,
-                   updateNotification: { [weak self] in self?.notifications.append($0) },
+                   updateNotification: { [weak self] profiles, prompt in
+                       self?.notifications.append(profiles)
+                       self?.pendingWork = self?.service?.submit(profiles, requestPermission: prompt)
+                   },
                    exportTemperature: { [weak self] value, _ in self?.exports.append(value) })
     }
 }
@@ -177,18 +182,18 @@ extension RegressionTests {
             #expect(store.history(hours: hours, now: now.addingTimeInterval(800 * 3600)).events.isEmpty)
         }
         #expect(fixture.notifications.count == calls)
-        let entries = try #require(fixture.notifications.last)
-        #expect(entries == store.activeEntries)
-        let request = try #require(NotificationService.request(for: entries, now: now))
-        #expect(request.identifier == "wirkzeit-end")
-        let trigger = try #require(request.trigger as? UNCalendarNotificationTrigger)
+        let profiles = try #require(fixture.notifications.last)
+        #expect(profiles.first?.events == store.activeEntries)
+        let plan = MedicationReminder.plan(profiles, now: now)
+        let reminder = try #require(plan.first)
+        #expect(plan.count == 1 && reminder.id.hasSuffix(med.id.uuidString))
+        let trigger = try #require(reminder.request.trigger as? UNCalendarNotificationTrigger)
         let end = now.addingTimeInterval(7 * 3600)
-        let expected = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: end)
-        #expect(trigger.dateComponents == expected && !trigger.repeats)
-        #expect(NotificationService.request(for: entries, now: end) == nil)
+        #expect(trigger.dateComponents.date == end && !trigger.repeats)
+        #expect(MedicationReminder.plan(profiles, now: end).isEmpty)
         try store.delete(ids: [med.id])
         let after = try #require(fixture.notifications.last)
-        #expect(NotificationService.request(for: after, now: now) == nil)
+        #expect(MedicationReminder.plan(after, now: now).isEmpty)
     }
 }
 
@@ -274,7 +279,7 @@ extension RegressionTests {
         try FileManager.default.moveItem(at: backup, to: fixture.file)
         store.retryLoading()
         #expect(!store.loadFailed && store.activeEntries == [saved])
-        #expect(fixture.notifications == [[saved]])
+        #expect(fixture.notifications.count == 1 && fixture.notifications.first?.first?.events == [saved])
     }
 
     @Test func validEmptyStoreStaysEmpty() throws {
@@ -535,8 +540,11 @@ extension RegressionTests {
         #expect(edited.medication == event.medication && edited.temperature.site == .ohr)
         #expect(edited.timestamp == event.timestamp && edited.wirkEndDate == event.wirkEndDate)
         let scheduled = try #require(fixture.notifications.last)
-        #expect(scheduled.count == 3 && scheduled == reopened.activeEntries)
-        #expect(scheduled.filter { $0.medication.type != .keine }.map(\.id) == [event.id])
+        #expect(scheduled.count == 2)
+        #expect(scheduled.first { $0.child.id == "test-a" }?.events == reopened.activeEntries)
+        #expect(scheduled.first { $0.child.id == "test-b" }?.events == other)
+        #expect(MedicationReminder.plan(scheduled, now: now).map(\.id).count == 1)
+        #expect(MedicationReminder.plan(scheduled, now: now).first?.id.hasSuffix(event.id.uuidString) == true)
         let pdf = try PDFExporter.makePDF(child: child, entries: filtered, period: range.rawValue)
         let text = try #require(PDFDocument(data: pdf)?.string)
         #expect(text.contains("Bearbeitet") && text.contains("38,6") && text.contains("37,4"))
@@ -612,7 +620,8 @@ extension RegressionTests {
         #expect(event.doctorVisit == "Testtermin" && event.illnessID == nil)
         #expect(!event.hasMeasurementOrMedication && fixture.exports.isEmpty)
         #expect(FeverStore.stats(for: store.activeEntries).count == 0)
-        #expect(NotificationService.request(for: store.activeEntries, now: now) == nil)
+        let profiles = try #require(fixture.notifications.last)
+        #expect(MedicationReminder.plan(profiles, now: now).isEmpty)
     }
 
     @Test func illnessMedicationRemainsSingleWhenUnlinked() throws {
@@ -714,5 +723,265 @@ extension RegressionTests {
         try store.clearActiveChild()
         let reloaded = fixture.load().history(hours: nil)
         #expect(reloaded.events.isEmpty && reloaded.illnesses.map(\.id) == [illness.id])
+    }
+}
+
+@MainActor
+private final class FakeReminderCenter: ReminderCenter {
+    var status: UNAuthorizationStatus = .authorized
+    var requests: [String: UNNotificationRequest] = [:]
+    var added: [String] = []
+    var removed: [String] = []
+    var prompts = 0
+    var failAdd = false
+    var dropAdd = false
+    var blockRemoval = false
+    var duringAdd: (() -> Void)?
+
+    func authorization() async -> UNAuthorizationStatus { status }
+
+    func authorize() async throws -> Bool {
+        prompts += 1
+        status = .authorized
+        return true
+    }
+
+    func pending() async -> [UNNotificationRequest] { Array(requests.values) }
+
+    func remove(_ ids: [String]) {
+        removed += ids
+        if !blockRemoval {
+            for id in ids { requests[id] = nil }
+        }
+    }
+
+    func schedule(_ request: UNNotificationRequest) async throws {
+        let callback = duringAdd
+        duringAdd = nil
+        callback?()
+        if failAdd { throw CocoaError(.fileWriteUnknown) }
+        added.append(request.identifier)
+        if !dropAdd { requests[request.identifier] = request }
+    }
+
+    func seed(_ id: String) {
+        requests[id] = UNNotificationRequest(identifier: id, content: UNMutableNotificationContent(), trigger: nil)
+    }
+}
+
+extension RegressionTests {
+    private func profile(_ events: [HealthEvent]) -> ProfileData {
+        ProfileData(child: child, events: events)
+    }
+
+    @Test func independentProfilesAndSelection() async throws { // N01, N03, N06, N10
+        let fixture = try Fixture()
+        let center = FakeReminderCenter()
+        fixture.service = NotificationService(center: center, clock: { now })
+        let store = fixture.load()
+        let first = try #require(store.activeChildId)
+        try store.addChild(name: "QA B", emoji: "B")
+        let second = try #require(store.children.last?.id)
+        let event = sample(medication: .saft)
+        try store.save(event, editing: false)
+        await fixture.pendingWork?.value
+        let original = try #require(center.added.first)
+        store.select(second)
+        try store.save(event, editing: false)
+        await fixture.pendingWork?.value
+        let calls = fixture.notifications.count
+        store.select(first)
+        _ = store.history(hours: 24, now: now.addingTimeInterval(100000))
+        #expect(fixture.notifications.count == calls)
+        #expect(center.requests.count == 2 && center.removed.isEmpty)
+        try store.deleteChild(id: second)
+        await fixture.pendingWork?.value
+        #expect(Array(center.requests.keys) == [original])
+        #expect(center.added.count == 2 && center.removed.count == 1)
+    }
+
+    @Test func individualUpdates() async throws { // N02, N04, N05, N07
+        let fixture = try Fixture()
+        let center = FakeReminderCenter()
+        fixture.service = NotificationService(center: center, clock: { now })
+        let store = fixture.load()
+        var a = sample(medication: .saft)
+        let b = sample(medication: .saft)
+        try store.save(a, editing: false)
+        try store.save(b, editing: false)
+        await fixture.pendingWork?.value
+        #expect(center.requests.count == 2)
+        let id = try #require(center.added.first { $0.hasSuffix(a.id.uuidString) })
+        a.timestamp = now.addingTimeInterval(-120)
+        try store.save(a, editing: true)
+        await fixture.pendingWork?.value
+        #expect(center.added.count == 3 && center.added.last == id)
+        let trigger = try #require(center.requests[id]?.trigger as? UNCalendarNotificationTrigger)
+        #expect(trigger.dateComponents.date == a.wirkEndDate)
+        a.note = "QA"
+        try store.save(a, editing: true)
+        store.refreshNotifications()
+        await fixture.pendingWork?.value
+        #expect(center.added.count == 3 && center.removed.isEmpty)
+        try store.delete(ids: [b.id])
+        await fixture.pendingWork?.value
+        #expect(Array(center.requests.keys) == [id])
+        a.medication.type = .keine
+        try store.save(a, editing: true)
+        await fixture.pendingWork?.value
+        #expect(center.requests.isEmpty)
+    }
+
+    @Test func restoreAndExpire() async throws { // N08, N09
+        let fixture = try Fixture()
+        let center = FakeReminderCenter()
+        let store = fixture.load()
+        try store.save(sample(medication: .saft), editing: false)
+        try store.save(sample(at: now.addingTimeInterval(-28800), medication: .saft), editing: false)
+        fixture.service = NotificationService(center: center, clock: { now })
+        _ = fixture.load()
+        await fixture.pendingWork?.value
+        let id = try #require(center.added.first)
+        #expect(center.requests.count == 1)
+        center.requests[id] = nil
+        fixture.service = NotificationService(center: center, clock: { now })
+        _ = fixture.load()
+        await fixture.pendingWork?.value
+        #expect(center.added == [id, id])
+        fixture.service = NotificationService(center: center, clock: { now.addingTimeInterval(28800) })
+        _ = fixture.load()
+        await fixture.pendingWork?.value
+        #expect(center.requests.isEmpty && center.added.count == 2)
+    }
+
+    @Test func failedDeletionPreservesReminder() async throws { // N11
+        let fixture = try Fixture()
+        let center = FakeReminderCenter()
+        fixture.service = NotificationService(center: center, clock: { now })
+        let store = fixture.load()
+        try store.save(sample(medication: .saft), editing: false)
+        await fixture.pendingWork?.value
+        try FileManager.default.moveItem(at: fixture.file, to: fixture.directory.appendingPathComponent("saved"))
+        try FileManager.default.createDirectory(at: fixture.file, withIntermediateDirectories: false)
+        #expect(throws: (any Error).self) { try store.clearActiveChild() }
+        await fixture.pendingWork?.value
+        #expect(center.requests.count == 1 && center.removed.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func legacyMigration(blocked: Bool) async { // N12
+        let center = FakeReminderCenter()
+        center.seed("wirkzeit-end")
+        center.seed("foreign")
+        center.blockRemoval = blocked
+        let service = NotificationService(center: center, clock: { now })
+        let profiles = [profile([sample(medication: .saft)])]
+        await service.submit(profiles).value
+        if blocked {
+            #expect(center.added.isEmpty && service.lastResult.failures == 1)
+            center.blockRemoval = false
+        }
+        await service.submit(profiles).value
+        #expect(center.requests["foreign"] != nil && center.requests["wirkzeit-end"] == nil)
+        #expect(center.added.count == 1 && center.requests.count == 2)
+    }
+
+    @Test func permissionsAndRecovery() async { // N13
+        let center = FakeReminderCenter()
+        let service = NotificationService(center: center, clock: { now })
+        let profiles = [profile([sample(medication: .saft)])]
+        center.status = .denied
+        await service.submit(profiles, requestPermission: true).value
+        #expect(center.prompts == 0 && center.added.isEmpty && !service.lastResult.authorized)
+        center.status = .provisional
+        await service.submit(profiles).value
+        #expect(center.requests.count == 1)
+        center.status = .denied
+        await service.submit([]).value
+        #expect(center.requests.isEmpty)
+        center.status = .notDetermined
+        await service.submit(profiles, requestPermission: true).value
+        #expect(center.prompts == 1 && center.requests.count == 1)
+    }
+
+    @Test(arguments: [false, true])
+    func planningFailureAfterSave(silent: Bool) async throws { // N14
+        let fixture = try Fixture()
+        let center = FakeReminderCenter()
+        let service = NotificationService(center: center, clock: { now })
+        fixture.service = service
+        let store = fixture.load()
+        center.failAdd = !silent
+        center.dropAdd = silent
+        let event = sample(medication: .saft)
+        try store.save(event, editing: false)
+        await fixture.pendingWork?.value
+        #expect(service.lastResult.failures == 1 && store.saveConfirmation != nil)
+        center.failAdd = false
+        center.dropAdd = false
+        let reopened = fixture.load()
+        await fixture.pendingWork?.value
+        #expect(reopened.activeEntries.first?.id == event.id)
+        #expect(center.requests.count == 1 && service.lastResult.failures == 0)
+    }
+
+    @Test func illnessDoesNotOwnReminders() async throws { // N15, N16
+        let fixture = try Fixture()
+        let center = FakeReminderCenter()
+        fixture.service = NotificationService(center: center, clock: { now })
+        let store = fixture.load()
+        let id = try #require(store.activeChildId)
+        var illness = testIllness()
+        try store.saveIllness(illness, childID: id, editing: false)
+        var event = sample(medication: .saft)
+        event.illnessID = illness.id
+        try store.save(event, editing: false)
+        await fixture.pendingWork?.value
+        illness.endedAt = now.addingTimeInterval(10)
+        try store.saveIllness(illness, childID: id, editing: true)
+        store.refreshNotifications()
+        await fixture.pendingWork?.value
+        #expect(center.requests.count == 1)
+        try store.deleteIllness(id: illness.id, childID: id)
+        _ = fixture.load()
+        await fixture.pendingWork?.value
+        #expect(center.requests.count == 1 && center.added.count == 1 && center.removed.isEmpty)
+    }
+
+    @Test func reminderCapacity() async { // N17
+        let center = FakeReminderCenter()
+        center.seed("foreign")
+        let service = NotificationService(center: center, capacity: 2, clock: { now })
+        let a = sample(at: now.addingTimeInterval(-60), medication: .saft)
+        let b = sample(medication: .saft)
+        await service.submit([profile([b, a])]).value
+        #expect(service.lastResult.deferred == 1 && center.added.first?.hasSuffix(a.id.uuidString) == true)
+        await service.submit([profile([b])]).value
+        #expect(service.lastResult.deferred == 0 && center.added.last?.hasSuffix(b.id.uuidString) == true)
+        #expect(center.requests.count == 2 && center.requests["foreign"] != nil)
+    }
+
+    @Test func newestSnapshotWins() async {
+        let center = FakeReminderCenter()
+        let service = NotificationService(center: center, clock: { now })
+        center.duringAdd = { service.submit([]) }
+        await service.submit([profile([sample(medication: .saft), sample(medication: .saft)])]).value
+        #expect(center.requests.isEmpty && center.added.count == 1 && center.removed == center.added)
+    }
+}
+
+extension RegressionTests {
+    @Test func failedReplacementCancelsOutdatedTime() async {
+        let center = FakeReminderCenter()
+        let service = NotificationService(center: center, clock: { now })
+        var event = sample(medication: .saft)
+        await service.submit([profile([event])]).value
+        event.timestamp = now.addingTimeInterval(-60)
+        center.failAdd = true
+        await service.submit([profile([event])]).value
+        #expect(service.lastResult.failures == 1 && center.requests.isEmpty)
+        center.failAdd = false
+        await service.submit([profile([event])]).value
+        #expect(center.requests.count == 1 && center.added.first == center.added.last)
     }
 }
